@@ -55,3 +55,7 @@ void SignalCapture::init(gpio_num_t pin) {
 bool SignalCapture::tryGetEvent(PulseEvent * event) {
     return xQueueReceive(m_queue, event, 0) == pdTRUE;
 }
+
+bool SignalCapture::getEvent(PulseEvent * event, uint32_t timeout_ms) {
+    return xQueueReceive(m_queue, event, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+}

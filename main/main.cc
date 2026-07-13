@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -83,7 +84,7 @@ static void clock_timer_cb(void *) {
 static void radio_task(void *) {
     while (true) {
         PulseEvent ev;
-        while (s_capture.tryGetEvent(&ev)) {
+        if (s_capture.getEvent(&ev, 1000)) {
             AcuriteReading reading;
             if (s_decoder.processEvent(ev, &reading)) {
                 int rssi_dbm = s_radio.readRssi();
@@ -110,7 +111,6 @@ static void radio_task(void *) {
                 xTaskNotify(s_ui_task_handle, 0, eNoAction);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
 
@@ -171,6 +171,14 @@ static void run_task(void * arg) {
     s_ui_task_handle = xTaskGetCurrentTaskHandle();
     s_state_mutex = xSemaphoreCreateMutex();
 
+    // DFS only; light sleep would stop MIPI-DSI scan-out on this always-on display.
+    esp_pm_config_t pm_config = {};
+    pm_config.max_freq_mhz = 360;
+    pm_config.min_freq_mhz = 40;
+    pm_config.light_sleep_enable = false;
+    ESP_ERROR_CHECK(esp_pm_configure(&pm_config));
+    lprintf(TAG, "Power management enabled: DFS 40-360 MHz");
+
     Display display;
     display.init();
 
@@ -214,7 +222,7 @@ static void run_task(void * arg) {
 
     while (true) {
         uint32_t notif_val = 0;
-        BaseType_t was_notified = xTaskNotifyWait(0, 0xFFFFFFFF, &notif_val, pdMS_TO_TICKS(5));
+        BaseType_t was_notified = xTaskNotifyWait(0, 0xFFFFFFFF, &notif_val, pdMS_TO_TICKS(50));
 
         int64_t now = esp_timer_get_time();
         uint32_t elapsed_ms = (uint32_t)((now - last_tick_us) / 1000);

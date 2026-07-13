@@ -49,8 +49,13 @@ CONFIG_WIFI_RMT_NVS_ENABLED=n
 CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=5
 CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=5
 
-# FreeRTOS at 1kHz for accurate timing
-CONFIG_FREERTOS_HZ=1000
+# FreeRTOS at 100 Hz — nothing needs sub-10ms tick granularity, and fewer
+# tick interrupts save power
+CONFIG_FREERTOS_HZ=100
+
+# DFS power management (no light sleep — it would stop DSI scan-out);
+# frequency range is set via esp_pm_configure() in main.cc
+CONFIG_PM_ENABLE=y
 
 # Task watchdog disabled (weather station is well-behaved)
 CONFIG_ESP_TASK_WDT_EN=n
@@ -59,7 +64,8 @@ CONFIG_ESP_TASK_WDT_EN=n
 CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_USE_CLIB_SPRINTF=y
-CONFIG_LV_DEF_REFR_PERIOD=16
+# 20 fps refresh is plenty — the screen changes at most once a second
+CONFIG_LV_DEF_REFR_PERIOD=50
 
 # Disable colour formats we don't use (RGB565 only)
 CONFIG_LV_DRAW_SW_SUPPORT_XRGB8888=n

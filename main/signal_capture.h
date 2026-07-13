@@ -22,6 +22,9 @@ public:
     // Non-blocking: returns true and fills *event if a pulse edge is available.
     bool tryGetEvent(PulseEvent * event);
 
+    // Blocking: waits up to timeout_ms for a pulse edge.
+    bool getEvent(PulseEvent * event, uint32_t timeout_ms);
+
 private:
     static constexpr int QUEUE_DEPTH = 256;
 

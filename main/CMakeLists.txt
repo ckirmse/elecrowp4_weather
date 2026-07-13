@@ -17,6 +17,7 @@ idf_component_register(
         "."
     REQUIRES
         esp_timer
+        esp_pm
         esp_lcd
         esp_hw_support
         esp_driver_spi
