@@ -49,6 +49,10 @@ CONFIG_WIFI_RMT_NVS_ENABLED=n
 CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=5
 CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=5
 
+# Let lwIP getaddrinfo() resolve .local hostnames via the mdns component
+# (needed for esp_http_client to reach mario.local)
+CONFIG_LWIP_DNS_SUPPORT_MDNS_QUERIES=y
+
 # FreeRTOS at 100 Hz — nothing needs sub-10ms tick granularity, and fewer
 # tick interrupts save power
 CONFIG_FREERTOS_HZ=100

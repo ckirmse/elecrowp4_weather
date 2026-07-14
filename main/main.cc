@@ -20,7 +20,9 @@
 #include "ntp_sync.h"
 #include "signal_capture.h"
 #include "weather_display.h"
+#include "weather_report.h"
 #include "weather_state.h"
+#include "wifi_manager.h"
 
 static const char * TAG = "Main";
 
@@ -73,6 +75,13 @@ static void on_ntp_status(const char * msg) {
     s_status_dirty = true;
 }
 
+// ─── Report error plumbing: report_task writes, UI loop applies ──────────────
+
+static QueueHandle_t s_report_queue;
+static char s_report_err_buf[64];
+static volatile bool s_report_err_dirty;
+static volatile bool s_report_err_active;
+
 // ─── Clock timer: notifies UI task every second ───────────────────────────────
 
 static void clock_timer_cb(void *) {
@@ -82,6 +91,8 @@ static void clock_timer_cb(void *) {
 // ─── Radio task: signal capture + AcuRite decode ─────────────────────────────
 
 static void radio_task(void *) {
+    int64_t last_report_min = -1;
+
     while (true) {
         PulseEvent ev;
         if (s_capture.getEvent(&ev, 1000)) {
@@ -106,9 +117,27 @@ static void radio_task(void *) {
                 s_state.outdoor_battery_ok = reading.battery_ok;
                 s_state.outdoor_rssi_dbm = rssi_dbm;
                 s_state.outdoor_captured_us = esp_timer_get_time();
+                bool ntp_synced = s_state.ntp_synced;
+                bool indoor_valid = s_state.indoor_valid;
+                float indoor_pressure_hpa = s_state.indoor_pressure_hpa;
                 xSemaphoreGive(s_state_mutex);
 
                 xTaskNotify(s_ui_task_handle, 0, eNoAction);
+
+                // First reading of each wall-clock minute → report, if we
+                // also have a pressure reading and the clock is trustworthy.
+                if (s_report_queue != nullptr && ntp_synced && indoor_valid) {
+                    int64_t min_now = (int64_t)time(nullptr) / 60;
+                    if (min_now != last_report_min) {
+                        last_report_min = min_now;
+                        ReportData data;
+                        memset(&data, 0, sizeof(data));
+                        data.outdoor_temp_f = reading.temp_f;
+                        data.outdoor_humidity = reading.humidity;
+                        data.indoor_pressure_hpa = indoor_pressure_hpa;
+                        xQueueOverwrite(s_report_queue, &data);
+                    }
+                }
             }
         }
     }
@@ -144,6 +173,34 @@ static void bme_task(void *) {
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+}
+
+// ─── Report task: HTTP GET to mario.local, at most once per minute ───────────
+
+static void report_task(void *) {
+    while (true) {
+        ReportData data;
+        if (xQueueReceive(s_report_queue, &data, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        bool ok = false;
+        char err_buf[sizeof(s_report_err_buf)];
+        if (!wifiManagerIsConnected()) {
+            eprintf(TAG, "Report skipped: WiFi not connected");
+            snprintf(err_buf, sizeof(err_buf), "report: no WiFi");
+        } else {
+            ok = weatherReportSend(data, err_buf, sizeof(err_buf));
+        }
+
+        if (!ok) {
+            strncpy(s_report_err_buf, err_buf, sizeof(s_report_err_buf) - 1);
+            s_report_err_buf[sizeof(s_report_err_buf) - 1] = '\0';
+        }
+        s_report_err_active = !ok;
+        s_report_err_dirty = true;
+        xTaskNotify(s_ui_task_handle, 0, eNoAction);
     }
 }
 
@@ -205,7 +262,10 @@ static void run_task(void * arg) {
     xTaskCreate(radio_task, "Radio", 2 * 8192, nullptr, 5, nullptr);
     xTaskCreate(bme_task, "BME", 2 * 8192, nullptr, 2, nullptr);
     if (strlen(CONFIG_WIFI_SSID) > 0) {
+        wifiManagerInit(on_ntp_status);
+        s_report_queue = xQueueCreate(1, sizeof(ReportData));
         xTaskCreate(ntp_sync_task, "NtpSync", 4 * 8192, nullptr, 1, nullptr);
+        xTaskCreate(report_task, "Report", 4 * 8192, nullptr, 1, nullptr);
     }
 
     // 1-second clock timer.
@@ -234,6 +294,11 @@ static void run_task(void * arg) {
         if (s_status_dirty) {
             s_status_dirty = false;
             weather_display.showStatus(s_status_buf);
+        }
+
+        if (s_report_err_dirty) {
+            s_report_err_dirty = false;
+            weather_display.setReportError(s_report_err_active ? s_report_err_buf : nullptr);
         }
 
         if (was_notified) {

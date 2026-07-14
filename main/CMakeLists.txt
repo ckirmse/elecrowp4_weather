@@ -7,6 +7,8 @@ idf_component_register(
         signal_capture.cc
         acurite.cc
         weather_display.cc
+        weather_report.cc
+        wifi_manager.cc
         ntp_sync.cc
         lv_font_sourcesanspro_bold300.c
         lv_font_sourcesanspro_bold72.c
@@ -28,7 +30,9 @@ idf_component_register(
         lvgl
         esp_wifi
         esp_netif
+        esp_http_client
         nvs_flash
+        mdns
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_LVGL_H_INCLUDE_SIMPLE=1)

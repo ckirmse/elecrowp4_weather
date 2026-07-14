@@ -440,6 +440,16 @@ void WeatherDisplay::render(const WeatherState & state) {
     checkStaleness(state);
 }
 
+void WeatherDisplay::setReportError(const char * msg) {
+    bool active = msg != nullptr;
+    if (active) {
+        strncpy(m_report_err, msg, sizeof(m_report_err) - 1);
+        m_report_err[sizeof(m_report_err) - 1] = '\0';
+    }
+    m_report_err_active = active;
+    updateBottomRightLabel();
+}
+
 void WeatherDisplay::checkStaleness(const WeatherState & state) {
     if (!state.outdoor_valid) {
         return;
@@ -459,13 +469,19 @@ void WeatherDisplay::checkStaleness(const WeatherState & state) {
             if (hour == 0) {
                 hour = 12;
             }
-            char buf[32];
-            snprintf(buf, sizeof(buf), "as of %d:%02d%s",
+            snprintf(m_stale_text, sizeof(m_stale_text), "as of %d:%02d%s",
                 hour, tm_local.tm_min, tm_local.tm_hour < 12 ? "am" : "pm");
-            lv_label_set_text(m_stale_label, buf);
         } else {
-            lv_label_set_text(m_stale_label, "stale");
+            snprintf(m_stale_text, sizeof(m_stale_text), "stale");
         }
+    }
+    updateBottomRightLabel();
+}
+
+// Bottom-right label is shared: staleness takes precedence over report errors.
+void WeatherDisplay::updateBottomRightLabel() {
+    if (m_is_stale || m_report_err_active) {
+        lv_label_set_text(m_stale_label, m_is_stale ? m_stale_text : m_report_err);
         lv_obj_set_style_text_color(m_stale_label, lv_color_white(), 0);
         lv_obj_set_style_bg_color(m_stale_label, COLOR_STALE_BG, 0);
         lv_obj_set_style_bg_opa(m_stale_label, LV_OPA_COVER, 0);

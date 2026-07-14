@@ -15,6 +15,7 @@ public:
     void render(const WeatherState & state);
     void showStatus(const char * msg);
     void showRadioError(const char * msg);
+    void setReportError(const char * msg);  // nullptr clears
 
 private:
     lv_obj_t * m_screen;
@@ -38,6 +39,9 @@ private:
     lv_obj_t * m_stale_label;
 
     bool m_is_stale = false;
+    char m_stale_text[32] = {};
+    bool m_report_err_active = false;
+    char m_report_err[64] = {};
 
     lv_style_t m_style_big;
     lv_style_t m_style_value;
@@ -47,4 +51,5 @@ private:
     lv_style_t m_style_dark_bg;
 
     void checkStaleness(const WeatherState & state);
+    void updateBottomRightLabel();
 };

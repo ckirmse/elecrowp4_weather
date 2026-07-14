@@ -24,7 +24,7 @@ dependencies:
       type: service
     version: 1.1.5
   espressif/esp_hosted:
-    component_hash: 59c68fc3a8f25388b9a239ddec5f7bc81e6310d51108db1688e129e791450c31
+    component_hash: f970ce453bcd6e779e067de04488aa6212295f4a607f041d038844c8cf8edea3
     dependencies:
     - name: idf
       require: private
@@ -32,7 +32,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.12.9
+    version: 2.12.11
   espressif/esp_lcd_ek79007:
     component_hash: c5a0501fbab972031026aa6144354b31ed6db899cf2ee5a22ca4ebaf3fea1657
     dependencies:
@@ -93,20 +93,30 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.5.2
-  espressif/wifi_remote_over_eppp:
-    component_hash: 06d8bc15348bbd21f1390daace36ed5adcf6026c93c5b69decc55fa04df2711a
+  espressif/mdns:
+    component_hash: e81ca7a7f53ea34e78274df054da692c272e1315572876b237b1748e267c013b
     dependencies:
     - name: idf
       require: private
-      version: '>=5.3'
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.11.3
+  espressif/wifi_remote_over_eppp:
+    component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
+    dependencies:
     - name: espressif/eppp_link
       registry_url: https://components.espressif.com
       require: private
       version: '>=0.1'
+    - name: idf
+      require: private
+      version: '>=5.3'
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 0.3.2
+    version: 0.3.3
   francisduvivier/bme68x_sensorapi_espidf:
     component_hash: b460c86c9c12643ac9456716da522926532c12165d957bc28605ebd5459bab6a
     dependencies:
@@ -140,8 +150,9 @@ direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_lcd_ek79007
 - espressif/esp_wifi_remote
+- espressif/mdns
 - francisduvivier/bme68x_sensorapi_espidf
 - lvgl/lvgl
-manifest_hash: 64396c6c1740b4fc266d932fb2bd9101fcc9f26c0b8d14bfe39d0dfd4b63cc58
+manifest_hash: 17eb8731e224a2dc1e84c045fe29171dbd142dbc7216f7bda9c2c0dac77c97b9
 target: esp32p4
 version: 3.0.0

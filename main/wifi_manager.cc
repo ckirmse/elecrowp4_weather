@@ -1,0 +1,129 @@
+#include <string.h>
+
+#include "wifi_manager.h"
+#include "log_util.h"
+
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "lwip/ip4_addr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "mdns.h"
+#include "nvs_flash.h"
+
+static const char * TAG = "WifiMgr";
+
+#define CONNECTED_BIT BIT0
+#define WIFI_BACKOFF_MAX_SEC 30
+
+static EventGroupHandle_t s_wifi_events;
+static WifiStatusCb s_status_cb;
+static volatile bool s_connected;
+static int s_backoff_sec = 1;
+static esp_timer_handle_t s_reconnect_timer;
+
+static void reconnect_timer_cb(void *) {
+    lprintf(TAG, "Reconnecting...");
+    esp_wifi_connect();
+}
+
+static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        lprintf(TAG, "WiFi STA started, connecting...");
+        if (s_status_cb) {
+            s_status_cb("Connecting to WiFi...");
+        }
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t * e = (wifi_event_sta_disconnected_t *)data;
+        s_connected = false;
+        xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
+        lprintf(TAG, "Disconnected (reason %d), retrying in %d s", e->reason, s_backoff_sec);
+        if (s_status_cb) {
+            s_status_cb("WiFi disconnected, retrying...");
+        }
+        ESP_ERROR_CHECK(esp_timer_start_once(s_reconnect_timer, (uint64_t)s_backoff_sec * 1'000'000));
+        s_backoff_sec *= 2;
+        if (s_backoff_sec > WIFI_BACKOFF_MAX_SEC) {
+            s_backoff_sec = WIFI_BACKOFF_MAX_SEC;
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t * e = (ip_event_got_ip_t *)data;
+        lprintf(TAG, "Got IP: " IPSTR, IP2STR(&e->ip_info.ip));
+        if (s_status_cb) {
+            char buf[48];
+            snprintf(buf, sizeof(buf), "IP address: " IPSTR, IP2STR(&e->ip_info.ip));
+            s_status_cb(buf);
+        }
+        s_backoff_sec = 1;
+        s_connected = true;
+        xEventGroupSetBits(s_wifi_events, CONNECTED_BIT);
+    }
+}
+
+void wifiManagerInit(WifiStatusCb cb) {
+    s_status_cb = cb;
+
+    if (strlen(CONFIG_WIFI_SSID) == 0) {
+        lprintf(TAG, "No SSID configured — WiFi disabled");
+        if (s_status_cb) {
+            s_status_cb("No WiFi configured");
+        }
+        return;
+    }
+
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+
+    s_wifi_events = xEventGroupCreate();
+
+    esp_timer_create_args_t timer_args = {};
+    timer_args.callback = reconnect_timer_cb;
+    timer_args.name = "wifi_reconnect";
+    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_reconnect_timer));
+
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
+
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL));
+
+    wifi_config_t wcfg = {};
+    snprintf((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), "%s", CONFIG_WIFI_SSID);
+    snprintf((char *)wcfg.sta.password, sizeof(wcfg.sta.password), "%s", CONFIG_WIFI_PASSWORD);
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    // Modem power save: radio sleeps between DTIM beacons while associated.
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MAX_MODEM));
+
+    lprintf(TAG, "Connecting to \"%s\"...", CONFIG_WIFI_SSID);
+
+    ESP_ERROR_CHECK(mdns_init());
+    ESP_ERROR_CHECK(mdns_hostname_set("weatherstation"));
+}
+
+bool wifiManagerIsConnected() {
+    return s_connected;
+}
+
+bool wifiManagerWaitConnected(uint32_t timeout_ms) {
+    if (s_wifi_events == nullptr) {
+        return false;
+    }
+    EventBits_t bits = xEventGroupWaitBits(
+        s_wifi_events, CONNECTED_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
+    return (bits & CONNECTED_BIT) != 0;
+}
