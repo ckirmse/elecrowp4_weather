@@ -13,8 +13,10 @@ AcuriteDecoder::AcuriteDecoder():
     m_preamble_count(0),
     m_preamble_sum_us(0),
     m_data_threshold_us(330),
-    m_bit_count(0) {
+    m_bit_count(0),
+    m_pending_ts_us(0) {
     memset(m_bytes, 0, sizeof(m_bytes));
+    memset(m_pending_bytes, 0, sizeof(m_pending_bytes));
 }
 
 void AcuriteDecoder::reset() {
@@ -25,9 +27,9 @@ void AcuriteDecoder::reset() {
     memset(m_bytes, 0, sizeof(m_bytes));
 }
 
-bool AcuriteDecoder::tryDecode(AcuriteReading * reading) {
+bool AcuriteDecoder::tryDecode(int64_t now_us, AcuriteReading * reading) {
     if (m_state == State::DATA && m_bit_count == MSG_BITS) {
-        return decodeBytes(reading);
+        return decodeBytes(now_us, reading);
     }
     if (m_state != State::IDLE) {
         // lprintf(TAG, "RESET from %s after %d bits",
@@ -46,7 +48,7 @@ bool AcuriteDecoder::processEvent(const PulseEvent & ev, AcuriteReading * readin
     m_last_edge_us = ev.timestamp_us;
 
     if (pulse_us > RESET_THRESHOLD_US) {
-        bool ok = tryDecode(reading);
+        bool ok = tryDecode(ev.timestamp_us, reading);
         reset();
         return ok;
     }
@@ -112,7 +114,7 @@ bool AcuriteDecoder::processEvent(const PulseEvent & ev, AcuriteReading * readin
         ESP_LOGD(TAG, "  bit[%2d] %4lld us -> %d", m_bit_count - 1, pulse_us, bit);
 
         if (m_bit_count == MSG_BITS) {
-            if (decodeBytes(reading)) {
+            if (decodeBytes(ev.timestamp_us, reading)) {
                 reset();
                 return true;
             }
@@ -125,7 +127,7 @@ bool AcuriteDecoder::processEvent(const PulseEvent & ev, AcuriteReading * readin
     return false;
 }
 
-bool AcuriteDecoder::decodeBytes(AcuriteReading * reading) {
+bool AcuriteDecoder::decodeBytes(int64_t now_us, AcuriteReading * reading) {
     // 7-byte AcuRite 592TXR packet layout (short pulse=0, long pulse=1):
     //   byte 0: [0][bat_low][ch1][ch0][id5][id4][id3][id2]
     //   byte 1: sensor ID low byte
@@ -149,6 +151,14 @@ bool AcuriteDecoder::decodeBytes(AcuriteReading * reading) {
         return false;
     }
 
+    // Bytes 2..5 carry an even-parity bit in bit 7 (bytes 0-1 have none).
+    for (int i = 2; i <= 5; i++) {
+        if (__builtin_parity(m_bytes[i]) != 0) {
+            lprintf(TAG, "parity FAIL byte %d (0x%02X)", i, m_bytes[i]);
+            return false;
+        }
+    }
+
     reading->sensor_id = (uint16_t)(((m_bytes[0] & 0x3F) << 8) | m_bytes[1]);
     reading->battery_ok = (m_bytes[0] & 0x40) != 0;
 
@@ -170,5 +180,17 @@ bool AcuriteDecoder::decodeBytes(AcuriteReading * reading) {
         return false;
     }
 
-    return true;
+    // Require a byte-identical second packet within the burst (AcuRite sends
+    // each packet 3x) before emitting, so one corrupted-but-checksum-valid
+    // packet can never get through on its own.
+    if (m_pending_ts_us != 0 &&
+        now_us - m_pending_ts_us < CONFIRM_WINDOW_US &&
+        memcmp(m_pending_bytes, m_bytes, MSG_BYTES) == 0) {
+        m_pending_ts_us = 0;
+        return true;
+    }
+
+    memcpy(m_pending_bytes, m_bytes, MSG_BYTES);
+    m_pending_ts_us = now_us;
+    return false;
 }

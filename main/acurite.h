@@ -58,6 +58,11 @@ private:
 
     enum class State { IDLE, PREAMBLE, DATA };
 
+    // A reading is only emitted once two byte-identical valid packets arrive
+    // within this window (AcuRite repeats each packet 3x per burst), so a
+    // single corrupted packet that happens to pass checksum can't get through.
+    static constexpr int64_t CONFIRM_WINDOW_US = 1000000;
+
     State m_state;
     int64_t m_last_edge_us;
     int m_preamble_count;
@@ -65,8 +70,10 @@ private:
     int64_t m_data_threshold_us;
     int m_bit_count;
     uint8_t m_bytes[MSG_BYTES];
+    uint8_t m_pending_bytes[MSG_BYTES];
+    int64_t m_pending_ts_us;    // 0 = no pending packet awaiting confirmation
 
     void reset();
-    bool tryDecode(AcuriteReading * reading);
-    bool decodeBytes(AcuriteReading * reading);
+    bool tryDecode(int64_t now_us, AcuriteReading * reading);
+    bool decodeBytes(int64_t now_us, AcuriteReading * reading);
 };
