@@ -135,9 +135,9 @@ bool AcuriteDecoder::processEvent(const PulseEvent & ev, AcuriteReading * readin
 
 bool AcuriteDecoder::decodeBytes(int64_t now_us, AcuriteReading * reading) {
     // 7-byte AcuRite 592TXR packet layout (short pulse=0, long pulse=1):
-    //   byte 0: [0][bat_low][ch1][ch0][id5][id4][id3][id2]
+    //   byte 0: [ch1][ch0][id13..id8]  (channel 11=A, 10=B, 00=C)
     //   byte 1: sensor ID low byte
-    //   byte 2: sequence / status
+    //   byte 2: [parity][bat_ok][message type 0x04]
     //   byte 3: humidity %
     //   byte 4: temperature high  (bits [3:0] = temp[10:7])
     //   byte 5: temperature low   (bits [6:0] = temp[6:0])
@@ -166,9 +166,9 @@ bool AcuriteDecoder::decodeBytes(int64_t now_us, AcuriteReading * reading) {
     }
 
     reading->sensor_id = (uint16_t)(((m_bytes[0] & 0x3F) << 8) | m_bytes[1]);
-    reading->battery_ok = (m_bytes[0] & 0x40) != 0;
+    reading->battery_ok = (m_bytes[2] & 0x40) != 0;
 
-    uint8_t ch_bits = (m_bytes[0] >> 4) & 0x03;
+    uint8_t ch_bits = (m_bytes[0] >> 6) & 0x03;
     reading->channel = (ch_bits == 0x03) ? 'A' : (ch_bits == 0x02) ? 'B' : 'C';
 
     reading->humidity = m_bytes[3] & 0x7F;
