@@ -260,6 +260,7 @@ static void run_task(void * arg) {
     s_status_dirty = false;
     lv_tick_inc(50);
     lv_timer_handler();
+    display.setBacklight(true);
 
     // Init CC1101 radio before starting radio_task.
     s_radio.init();

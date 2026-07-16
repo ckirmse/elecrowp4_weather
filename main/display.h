@@ -14,6 +14,9 @@ public:
 
     void init();
 
+    // Backlight stays off through init; turn it on after the first frame is rendered.
+    void setBacklight(bool on);
+
     // Called from the LVGL flush callback to push the rendered buffer to the DPI controller.
     void renderFrame(void * px_map);
 

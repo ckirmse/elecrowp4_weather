@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <memory.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_lcd_ek79007.h"
@@ -16,6 +19,13 @@
 static constexpr gpio_num_t LCD_BK_POWER_PIN = GPIO_NUM_29;
 static constexpr gpio_num_t LCD_BK_PWM_PIN = GPIO_NUM_31;
 static constexpr uint32_t LCD_BK_PWM_FREQ_HZ = 30000;
+static constexpr uint32_t LCD_BK_PWM_DUTY_MAX = 2047;  // 11-bit resolution
+
+// The EK79007's gamma/VCOM init commands are silently lost if sent before the
+// panel has settled after power-up (LDO4) and after SWRESET; when that happens
+// the panel runs on default gamma and shows a vignette artifact.
+static constexpr int PANEL_POWER_SETTLE_MS = 100;
+static constexpr int PANEL_RESET_SETTLE_MS = 120;
 
 // EK79007 1024x600 @60Hz timings — from Elecrow reference bsp_illuminate.c.
 static constexpr int HSYNC_BACK_PORCH = 160;
@@ -56,8 +66,10 @@ Display::Display():
 
 void Display::init() {
     g_display = this;
-    initDsi();
+    // Backlight PWM is configured first at duty 0 (off) so panel init garbage is
+    // never visible; main turns it on after the first frame is rendered.
     initBacklight();
+    initDsi();
     initLvgl();
 }
 
@@ -75,6 +87,7 @@ void Display::initDsi() {
     ldo4_cfg.chan_id = 4;
     ldo4_cfg.voltage_mv = 3300;
     ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_cfg, &ldo4_chan));
+    vTaskDelay(pdMS_TO_TICKS(PANEL_POWER_SETTLE_MS));
 
     lprintf(TAG, "Creating DSI bus");
     esp_lcd_dsi_bus_config_t dsi_bus_cfg;
@@ -127,6 +140,9 @@ void Display::initDsi() {
 
     ESP_ERROR_CHECK(esp_lcd_new_panel_ek79007(dbi_io, &panel_cfg, &m_lcd));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(m_lcd));
+    // The component only waits 20 ms after SWRESET before init() sends the
+    // gamma commands — marginal for the EK79007; give it longer.
+    vTaskDelay(pdMS_TO_TICKS(PANEL_RESET_SETTLE_MS));
     ESP_ERROR_CHECK(esp_lcd_panel_init(m_lcd));
 
     ESP_ERROR_CHECK(esp_lcd_dpi_panel_get_frame_buffer(m_lcd, 2, &m_fb[0], &m_fb[1]));
@@ -151,9 +167,15 @@ void Display::initBacklight() {
     channel_cfg.speed_mode = LEDC_LOW_SPEED_MODE;
     channel_cfg.channel = LEDC_CHANNEL_0;
     channel_cfg.timer_sel = LEDC_TIMER_0;
-    channel_cfg.duty = 2047;  // full brightness
+    channel_cfg.duty = 0;  // off until the first frame is rendered
     channel_cfg.hpoint = 0;
     ESP_ERROR_CHECK(ledc_channel_config(&channel_cfg));
+}
+
+void Display::setBacklight(bool on) {
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0,
+        on ? LCD_BK_PWM_DUTY_MAX : 0));
+    ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
 }
 
 void Display::initLvgl() {
