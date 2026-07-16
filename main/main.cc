@@ -92,10 +92,24 @@ static void clock_timer_cb(void *) {
 
 static void radio_task(void *) {
     int64_t last_report_min = -1;
+    // int64_t last_diag_us = 0;
+    // int edge_count = 0;
 
     while (true) {
+        // Temporary RF diagnostics: ambient RSSI, radio state, raw edge rate.
+        // int64_t now_us = esp_timer_get_time();
+        // if (now_us - last_diag_us > 10 * 1000000LL) {
+        //     last_diag_us = now_us;
+        //     int rssi = s_radio.readRssi();
+        //     uint8_t marcstate = s_radio.readReg(CC1101_REG_MARCSTATE | 0xC0);
+        //     lprintf(TAG, "RF diag | RSSI: %d dBm  MARCSTATE: 0x%02X  edges last 10s: %d",
+        //         rssi, marcstate, edge_count);
+        //     edge_count = 0;
+        // }
+
         PulseEvent ev;
         if (s_capture.getEvent(&ev, 1000)) {
+            // edge_count++;
             AcuriteReading reading;
             if (s_decoder.processEvent(ev, &reading)) {
                 int rssi_dbm = s_radio.readRssi();

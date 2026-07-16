@@ -58,10 +58,14 @@ private:
 
     enum class State { IDLE, PREAMBLE, DATA };
 
-    // A reading is only emitted once two byte-identical valid packets arrive
-    // within this window (AcuRite repeats each packet 3x per burst), so a
-    // single corrupted packet that happens to pass checksum can't get through.
+    // A single checksum+parity-valid packet is accepted outright unless it
+    // jumps more than MAX_JUMP_* from the last accepted reading; a large jump
+    // additionally requires a byte-identical repeat within this window
+    // (AcuRite repeats each packet 3x per burst), so a single corrupted
+    // packet that happens to pass checksum can't cause a wild swing.
     static constexpr int64_t CONFIRM_WINDOW_US = 1000000;
+    static constexpr float MAX_JUMP_TEMP_C = 5.0f;
+    static constexpr int MAX_JUMP_HUMIDITY = 5;
 
     State m_state;
     int64_t m_last_edge_us;
@@ -72,6 +76,9 @@ private:
     uint8_t m_bytes[MSG_BYTES];
     uint8_t m_pending_bytes[MSG_BYTES];
     int64_t m_pending_ts_us;    // 0 = no pending packet awaiting confirmation
+    bool m_have_last_accepted;
+    float m_last_accepted_temp_c;
+    int m_last_accepted_humidity;
 
     void reset();
     bool tryDecode(int64_t now_us, AcuriteReading * reading);

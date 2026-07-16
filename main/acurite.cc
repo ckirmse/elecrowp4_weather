@@ -1,3 +1,5 @@
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -14,7 +16,10 @@ AcuriteDecoder::AcuriteDecoder():
     m_preamble_sum_us(0),
     m_data_threshold_us(330),
     m_bit_count(0),
-    m_pending_ts_us(0) {
+    m_pending_ts_us(0),
+    m_have_last_accepted(false),
+    m_last_accepted_temp_c(0.0f),
+    m_last_accepted_humidity(0) {
     memset(m_bytes, 0, sizeof(m_bytes));
     memset(m_pending_bytes, 0, sizeof(m_pending_bytes));
 }
@@ -31,9 +36,10 @@ bool AcuriteDecoder::tryDecode(int64_t now_us, AcuriteReading * reading) {
     if (m_state == State::DATA && m_bit_count == MSG_BITS) {
         return decodeBytes(now_us, reading);
     }
-    if (m_state != State::IDLE) {
-        // lprintf(TAG, "RESET from %s after %d bits",
-        //     m_state == State::PREAMBLE ? "PREAMBLE" : "DATA", m_bit_count);
+    if (m_state == State::DATA || (m_state == State::PREAMBLE && m_preamble_count >= MIN_PREAMBLE_COUNT)) {
+        // lprintf(TAG, "RESET from %s after %d bits (preamble_count=%d threshold=%lld us)",
+        //     m_state == State::PREAMBLE ? "PREAMBLE" : "DATA",
+        //     m_bit_count, m_preamble_count, m_data_threshold_us);
     }
     return false;
 }
@@ -180,16 +186,28 @@ bool AcuriteDecoder::decodeBytes(int64_t now_us, AcuriteReading * reading) {
         return false;
     }
 
-    // Require a byte-identical second packet within the burst (AcuRite sends
-    // each packet 3x) before emitting, so one corrupted-but-checksum-valid
-    // packet can never get through on its own.
-    if (m_pending_ts_us != 0 &&
+    // A small change from the last accepted reading is accepted outright.
+    // A large jump (corrupted-but-checksum-valid packets look like this)
+    // additionally requires a byte-identical second packet within the burst
+    // (AcuRite sends each packet 3x).
+    bool plausible = !m_have_last_accepted ||
+        (fabsf(reading->temp_c - m_last_accepted_temp_c) <= MAX_JUMP_TEMP_C &&
+         abs(reading->humidity - m_last_accepted_humidity) <= MAX_JUMP_HUMIDITY);
+
+    bool confirmed = m_pending_ts_us != 0 &&
         now_us - m_pending_ts_us < CONFIRM_WINDOW_US &&
-        memcmp(m_pending_bytes, m_bytes, MSG_BYTES) == 0) {
+        memcmp(m_pending_bytes, m_bytes, MSG_BYTES) == 0;
+
+    if (plausible || confirmed) {
+        m_have_last_accepted = true;
+        m_last_accepted_temp_c = reading->temp_c;
+        m_last_accepted_humidity = reading->humidity;
         m_pending_ts_us = 0;
         return true;
     }
 
+    lprintf(TAG, "large jump (%.1f C / %d%%), awaiting confirmation",
+        reading->temp_c, reading->humidity);
     memcpy(m_pending_bytes, m_bytes, MSG_BYTES);
     m_pending_ts_us = now_us;
     return false;
