@@ -38,7 +38,7 @@ struct IaqZone {
     lv_color_t color;
 };
 
-static constexpr float GAS_RESISTANCE_CLEAN_OHM = 60000.0f;
+static constexpr float GAS_RESISTANCE_CLEAN_OHM = 90000.0f;
 static constexpr float GAS_RESISTANCE_DIRTY_OHM = 500.0f;
 
 static IaqZone iaq_zone_for(int iaq) {
