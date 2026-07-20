@@ -60,10 +60,15 @@ private:
 
     // A single checksum+parity-valid packet is accepted outright unless it
     // jumps more than MAX_JUMP_* from the last accepted reading; a large jump
-    // additionally requires a byte-identical repeat within this window
-    // (AcuRite repeats each packet 3x per burst), so a single corrupted
-    // packet that happens to pass checksum can't cause a wild swing.
-    static constexpr int64_t CONFIRM_WINDOW_US = 1000000;
+    // additionally requires a second packet agreeing to within CONFIRM_*_TOL
+    // inside CONFIRM_WINDOW_US (wide enough to span two 16 s bursts, so a
+    // marginal signal that only yields one decode per burst still confirms).
+    // Once the last accepted reading is older than LAST_ACCEPTED_MAX_AGE_US
+    // it is no longer a meaningful baseline and the jump gate is bypassed.
+    static constexpr int64_t CONFIRM_WINDOW_US = 40000000;
+    static constexpr float CONFIRM_TEMP_TOL_C = 0.5f;
+    static constexpr int CONFIRM_HUMIDITY_TOL = 2;
+    static constexpr int64_t LAST_ACCEPTED_MAX_AGE_US = 300000000;
     static constexpr float MAX_JUMP_TEMP_C = 5.0f;
     static constexpr int MAX_JUMP_HUMIDITY = 5;
 
@@ -74,11 +79,13 @@ private:
     int64_t m_data_threshold_us;
     int m_bit_count;
     uint8_t m_bytes[MSG_BYTES];
-    uint8_t m_pending_bytes[MSG_BYTES];
+    float m_pending_temp_c;
+    int m_pending_humidity;
     int64_t m_pending_ts_us;    // 0 = no pending packet awaiting confirmation
     bool m_have_last_accepted;
     float m_last_accepted_temp_c;
     int m_last_accepted_humidity;
+    int64_t m_last_accepted_ts_us;
 
     void reset();
     bool tryDecode(int64_t now_us, AcuriteReading * reading);

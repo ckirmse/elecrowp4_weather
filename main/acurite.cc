@@ -16,12 +16,14 @@ AcuriteDecoder::AcuriteDecoder():
     m_preamble_sum_us(0),
     m_data_threshold_us(330),
     m_bit_count(0),
+    m_pending_temp_c(0.0f),
+    m_pending_humidity(0),
     m_pending_ts_us(0),
     m_have_last_accepted(false),
     m_last_accepted_temp_c(0.0f),
-    m_last_accepted_humidity(0) {
+    m_last_accepted_humidity(0),
+    m_last_accepted_ts_us(0) {
     memset(m_bytes, 0, sizeof(m_bytes));
-    memset(m_pending_bytes, 0, sizeof(m_pending_bytes));
 }
 
 void AcuriteDecoder::reset() {
@@ -186,29 +188,34 @@ bool AcuriteDecoder::decodeBytes(int64_t now_us, AcuriteReading * reading) {
         return false;
     }
 
-    // A small change from the last accepted reading is accepted outright.
+    // A small change from the last accepted reading is accepted outright,
+    // as is any reading once the baseline is too old to compare against.
     // A large jump (corrupted-but-checksum-valid packets look like this)
-    // additionally requires a byte-identical second packet within the burst
-    // (AcuRite sends each packet 3x).
+    // additionally requires a second packet agreeing to within a tight
+    // tolerance inside CONFIRM_WINDOW_US (spans multiple 16 s bursts).
     bool plausible = !m_have_last_accepted ||
+        now_us - m_last_accepted_ts_us > LAST_ACCEPTED_MAX_AGE_US ||
         (fabsf(reading->temp_c - m_last_accepted_temp_c) <= MAX_JUMP_TEMP_C &&
          abs(reading->humidity - m_last_accepted_humidity) <= MAX_JUMP_HUMIDITY);
 
     bool confirmed = m_pending_ts_us != 0 &&
         now_us - m_pending_ts_us < CONFIRM_WINDOW_US &&
-        memcmp(m_pending_bytes, m_bytes, MSG_BYTES) == 0;
+        fabsf(reading->temp_c - m_pending_temp_c) <= CONFIRM_TEMP_TOL_C &&
+        abs(reading->humidity - m_pending_humidity) <= CONFIRM_HUMIDITY_TOL;
 
     if (plausible || confirmed) {
         m_have_last_accepted = true;
         m_last_accepted_temp_c = reading->temp_c;
         m_last_accepted_humidity = reading->humidity;
+        m_last_accepted_ts_us = now_us;
         m_pending_ts_us = 0;
         return true;
     }
 
     lprintf(TAG, "large jump (%.1f C / %d%%), awaiting confirmation",
         reading->temp_c, reading->humidity);
-    memcpy(m_pending_bytes, m_bytes, MSG_BYTES);
+    m_pending_temp_c = reading->temp_c;
+    m_pending_humidity = reading->humidity;
     m_pending_ts_us = now_us;
     return false;
 }
