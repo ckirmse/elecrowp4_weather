@@ -49,6 +49,30 @@ dependencies:
     targets:
     - esp32p4
     version: 2.0.2~1
+  espressif/esp_lcd_touch:
+    component_hash: 3f85a7d95af876f1a6ecca8eb90a81614890d0f03a038390804e5a77e2caf862
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4.2'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.1
+  espressif/esp_lcd_touch_gt911:
+    component_hash: 07f678e4202d79bbad917805dcec4134ff08344177720f32ec4898267ad9e394
+    dependencies:
+    - name: espressif/esp_lcd_touch
+      registry_url: https://components.espressif.com
+      require: public
+      version: ^1.2.0
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.2.0~3
   espressif/esp_serial_slave_link:
     component_hash: ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c
     dependencies:
@@ -149,10 +173,11 @@ dependencies:
 direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_lcd_ek79007
+- espressif/esp_lcd_touch_gt911
 - espressif/esp_wifi_remote
 - espressif/mdns
 - francisduvivier/bme68x_sensorapi_espidf
 - lvgl/lvgl
-manifest_hash: 17eb8731e224a2dc1e84c045fe29171dbd142dbc7216f7bda9c2c0dac77c97b9
+manifest_hash: 55aef274f1bba7b1a169e24553ee14e57eb1dea29688675395f9c6e835b3f106
 target: esp32p4
 version: 3.0.0

@@ -13,7 +13,8 @@ struct Bme680Reading {
 class Bme680 {
 public:
     Bme680();
-    void init();
+    // bus is shared with the GT911 touch controller and owned by the caller.
+    void init(i2c_master_bus_handle_t bus);
     bool read(Bme680Reading * out);
     bool isInitialized() const { return m_initialized; }
 

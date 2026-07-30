@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
@@ -16,9 +18,11 @@
 #include "bme680.h"
 #include "cc1101.h"
 #include "display.h"
+#include "log_ring.h"
 #include "log_util.h"
 #include "ntp_sync.h"
 #include "signal_capture.h"
+#include "touch_input.h"
 #include "weather_display.h"
 #include "weather_report.h"
 #include "weather_state.h"
@@ -63,24 +67,34 @@ static SignalCapture s_capture;
 static AcuriteDecoder s_decoder;
 static Bme680 s_bme;
 
+// I2C bus shared by the BME680 and the GT911 touch controller.
+static constexpr gpio_num_t I2C_SDA_PIN = GPIO_NUM_45;
+static constexpr gpio_num_t I2C_SCL_PIN = GPIO_NUM_46;
+static i2c_master_bus_handle_t s_i2c_bus;
+
 // ─── NTP status callback: called from the ESP event-loop task ────────────────
 // Writes into s_status_buf and sets s_status_dirty; the UI loop applies it.
+// Both message buffers below are guarded by s_state_mutex.
 
 static char s_status_buf[64];
-static volatile bool s_status_dirty;
+static bool s_status_dirty;
 
 static void on_ntp_status(const char * msg) {
+    if (s_state_mutex == nullptr) {
+        return;
+    }
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     strncpy(s_status_buf, msg, sizeof(s_status_buf) - 1);
     s_status_buf[sizeof(s_status_buf) - 1] = '\0';
     s_status_dirty = true;
+    xSemaphoreGive(s_state_mutex);
 }
 
 // ─── Report error plumbing: report_task writes, UI loop applies ──────────────
 
-static QueueHandle_t s_report_queue;
 static char s_report_err_buf[64];
-static volatile bool s_report_err_dirty;
-static volatile bool s_report_err_active;
+static bool s_report_err_dirty;
+static bool s_report_err_active;
 
 // ─── Clock timer: notifies UI task every second ───────────────────────────────
 
@@ -91,7 +105,6 @@ static void clock_timer_cb(void *) {
 // ─── Radio task: signal capture + AcuRite decode ─────────────────────────────
 
 static void radio_task(void *) {
-    int64_t last_report_min = -1;
     // int64_t last_diag_us = 0;
     // int edge_count = 0;
 
@@ -131,27 +144,9 @@ static void radio_task(void *) {
                 s_state.outdoor_battery_ok = reading.battery_ok;
                 s_state.outdoor_rssi_dbm = rssi_dbm;
                 s_state.outdoor_captured_us = esp_timer_get_time();
-                bool ntp_synced = s_state.ntp_synced;
-                bool indoor_valid = s_state.indoor_valid;
-                float indoor_pressure_hpa = s_state.indoor_pressure_hpa;
                 xSemaphoreGive(s_state_mutex);
 
                 xTaskNotify(s_ui_task_handle, 0, eNoAction);
-
-                // First reading of each wall-clock minute → report, if we
-                // also have a pressure reading and the clock is trustworthy.
-                if (s_report_queue != nullptr && ntp_synced && indoor_valid) {
-                    int64_t min_now = (int64_t)time(nullptr) / 60;
-                    if (min_now != last_report_min) {
-                        last_report_min = min_now;
-                        ReportData data;
-                        memset(&data, 0, sizeof(data));
-                        data.outdoor_temp_f = reading.temp_f;
-                        data.outdoor_humidity = reading.humidity;
-                        data.indoor_pressure_hpa = indoor_pressure_hpa;
-                        xQueueOverwrite(s_report_queue, &data);
-                    }
-                }
             }
         }
     }
@@ -160,12 +155,12 @@ static void radio_task(void *) {
 // ─── BME680 task: indoor sensor, reads every 10 s ─────────────────────────────
 
 static void bme_task(void *) {
-    s_bme.init();
+    s_bme.init(s_i2c_bus);
 
     while (true) {
         if (!s_bme.isInitialized()) {
             lprintf(TAG, "BME680 not initialized, retrying...");
-            s_bme.init();
+            s_bme.init(s_i2c_bus);
         }
         if (s_bme.isInitialized()) {
             Bme680Reading r;
@@ -190,12 +185,57 @@ static void bme_task(void *) {
     }
 }
 
-// ─── Report task: HTTP GET to mario.local, at most once per minute ───────────
+// ─── Report task: HTTP GET to mario.local, self-paced ────────────────────────
+// Runs on its own timer so a failure retries (with backoff) even if the RF
+// sensor goes quiet — the error badge always self-clears once the server is
+// reachable again.
+
+static constexpr int REPORT_PERIOD_SEC = 60;
+static constexpr int REPORT_RETRY_MIN_SEC = 15;
+static constexpr int REPORT_MAX_AGE_SEC = 30 * 60;
+
+static void publish_report_status(bool ok, const char * err_buf) {
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    if (!ok) {
+        strncpy(s_report_err_buf, err_buf, sizeof(s_report_err_buf) - 1);
+        s_report_err_buf[sizeof(s_report_err_buf) - 1] = '\0';
+    }
+    s_report_err_active = !ok;
+    s_report_err_dirty = true;
+    xSemaphoreGive(s_state_mutex);
+    xTaskNotify(s_ui_task_handle, 0, eNoAction);
+}
 
 static void report_task(void *) {
+    int64_t last_success_min = -1;
+    int delay_sec = REPORT_PERIOD_SEC;
+
     while (true) {
-        ReportData data;
-        if (xQueueReceive(s_report_queue, &data, portMAX_DELAY) != pdTRUE) {
+        vTaskDelay(pdMS_TO_TICKS(delay_sec * 1000));
+
+        WeatherState snapshot;
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+        snapshot = s_state;
+        xSemaphoreGive(s_state_mutex);
+
+        // Nothing to report yet (or the clock is untrustworthy): stay quiet.
+        if (!snapshot.ntp_synced || !snapshot.indoor_valid || !snapshot.outdoor_valid) {
+            delay_sec = REPORT_PERIOD_SEC;
+            continue;
+        }
+
+        // Don't report outdoor data that's been stale for a long time; the
+        // staleness badge tells that story.
+        int64_t age_sec = (esp_timer_get_time() - snapshot.outdoor_captured_us) / 1'000'000LL;
+        if (age_sec > REPORT_MAX_AGE_SEC) {
+            delay_sec = REPORT_PERIOD_SEC;
+            continue;
+        }
+
+        // At most one successful report per wall-clock minute.
+        int64_t min_now = (int64_t)time(nullptr) / 60;
+        if (min_now == last_success_min) {
+            delay_sec = REPORT_PERIOD_SEC;
             continue;
         }
 
@@ -205,16 +245,24 @@ static void report_task(void *) {
             eprintf(TAG, "Report skipped: WiFi not connected");
             snprintf(err_buf, sizeof(err_buf), "report: no WiFi");
         } else {
+            ReportData data;
+            memset(&data, 0, sizeof(data));
+            data.outdoor_temp_f = snapshot.outdoor_temp_f;
+            data.outdoor_humidity = snapshot.outdoor_humidity;
+            data.indoor_pressure_hpa = snapshot.indoor_pressure_hpa;
             ok = weatherReportSend(data, err_buf, sizeof(err_buf));
         }
 
-        if (!ok) {
-            strncpy(s_report_err_buf, err_buf, sizeof(s_report_err_buf) - 1);
-            s_report_err_buf[sizeof(s_report_err_buf) - 1] = '\0';
+        if (ok) {
+            last_success_min = min_now;
+            delay_sec = REPORT_PERIOD_SEC;
+        } else {
+            // Retry failures faster, backing off up to the normal period.
+            delay_sec = (delay_sec == REPORT_PERIOD_SEC)
+                ? REPORT_RETRY_MIN_SEC
+                : (delay_sec * 2 < REPORT_PERIOD_SEC ? delay_sec * 2 : REPORT_PERIOD_SEC);
         }
-        s_report_err_active = !ok;
-        s_report_err_dirty = true;
-        xTaskNotify(s_ui_task_handle, 0, eNoAction);
+        publish_report_status(ok, err_buf);
     }
 }
 
@@ -242,6 +290,9 @@ static void run_task(void * arg) {
     s_ui_task_handle = xTaskGetCurrentTaskHandle();
     s_state_mutex = xSemaphoreCreateMutex();
 
+    // Capture all log output into PSRAM for the on-screen log view.
+    logRingInit();
+
     // DFS only; light sleep would stop MIPI-DSI scan-out on this always-on display.
     esp_pm_config_t pm_config = {};
     pm_config.max_freq_mhz = 360;
@@ -255,6 +306,23 @@ static void run_task(void * arg) {
 
     WeatherDisplay weather_display;
     weather_display.init(display);
+
+    // Shared I2C bus for BME680 + GT911 touch.
+    i2c_master_bus_config_t bus_cfg = {};
+    bus_cfg.i2c_port = I2C_NUM_0;
+    bus_cfg.sda_io_num = I2C_SDA_PIN;
+    bus_cfg.scl_io_num = I2C_SCL_PIN;
+    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.glitch_ignore_cnt = 7;
+    bus_cfg.flags.enable_internal_pullup = true;
+    if (i2c_new_master_bus(&bus_cfg, &s_i2c_bus) != ESP_OK) {
+        eprintf(TAG, "i2c_new_master_bus failed");
+        s_i2c_bus = nullptr;
+    }
+
+    if (s_i2c_bus != nullptr) {
+        touchInputInit(s_i2c_bus);
+    }
 
     // Initial render with all "--" values before tasks start.
     s_status_dirty = false;
@@ -278,7 +346,6 @@ static void run_task(void * arg) {
     xTaskCreate(bme_task, "BME", 2 * 8192, nullptr, 2, nullptr);
     if (strlen(CONFIG_WIFI_SSID) > 0) {
         wifiManagerInit(on_ntp_status);
-        s_report_queue = xQueueCreate(1, sizeof(ReportData));
         xTaskCreate(ntp_sync_task, "NtpSync", 4 * 8192, nullptr, 1, nullptr);
         xTaskCreate(report_task, "Report", 4 * 8192, nullptr, 1, nullptr);
     }
@@ -293,7 +360,12 @@ static void run_task(void * arg) {
 
     lprintf(TAG, "Entering UI loop");
 
+    // Text buffer handed to the log view label (lv_label_set_text_static).
+    constexpr size_t LOG_TEXT_CAP = 32 * 1024 + 1;
+    char * log_text = (char *)heap_caps_malloc(LOG_TEXT_CAP, MALLOC_CAP_SPIRAM);
+
     int64_t last_tick_us = esp_timer_get_time();
+    int64_t last_log_refresh_us = 0;
 
     while (true) {
         uint32_t notif_val = 0;
@@ -306,22 +378,46 @@ static void run_task(void * arg) {
             last_tick_us = now;
         }
 
+        char status_copy[sizeof(s_status_buf)];
+        bool status_dirty = false;
+        char report_err_copy[sizeof(s_report_err_buf)];
+        bool report_err_dirty = false;
+        bool report_err_active = false;
+        WeatherState snapshot;
+
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
         if (s_status_dirty) {
             s_status_dirty = false;
-            weather_display.showStatus(s_status_buf);
+            status_dirty = true;
+            memcpy(status_copy, s_status_buf, sizeof(status_copy));
         }
-
         if (s_report_err_dirty) {
             s_report_err_dirty = false;
-            weather_display.setReportError(s_report_err_active ? s_report_err_buf : nullptr);
+            report_err_dirty = true;
+            report_err_active = s_report_err_active;
+            memcpy(report_err_copy, s_report_err_buf, sizeof(report_err_copy));
+        }
+        if (was_notified) {
+            snapshot = s_state;
+        }
+        xSemaphoreGive(s_state_mutex);
+
+        if (status_dirty) {
+            weather_display.showStatus(status_copy);
+        }
+        if (report_err_dirty) {
+            weather_display.setReportError(report_err_active ? report_err_copy : nullptr);
+        }
+        if (was_notified) {
+            weather_display.render(snapshot);
         }
 
-        if (was_notified) {
-            WeatherState snapshot;
-            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            snapshot = s_state;
-            xSemaphoreGive(s_state_mutex);
-            weather_display.render(snapshot);
+        // Refresh the log view once per second while it's visible.
+        if (log_text != nullptr && weather_display.logViewActive() &&
+                now - last_log_refresh_us >= 1'000'000LL) {
+            last_log_refresh_us = now;
+            logRingSnapshot(log_text, LOG_TEXT_CAP);
+            weather_display.setLogText(log_text);
         }
 
         lv_timer_handler();

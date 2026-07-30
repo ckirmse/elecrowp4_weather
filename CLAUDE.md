@@ -17,6 +17,14 @@ idf.py -B build -DSDKCONFIG=build/sdkconfig flash
 idf.py -B build -DSDKCONFIG=build/sdkconfig monitor
 ```
 
+To attach the monitor to a running device **without resetting it** (e.g. to inspect a live failure), add `--no-reset`:
+
+```bash
+idf.py -B build -DSDKCONFIG=build/sdkconfig monitor --no-reset
+```
+
+Recent logs are also viewable on-device: tapping the screen switches to a scrollable log view (backed by a 32 KB PSRAM ring buffer capturing all log output); the X button returns to the weather screen.
+
 The `-DSDKCONFIG=` flag keeps the generated sdkconfig isolated inside the build directory, matching CIC project convention for P4.
 
 No tests or linter are configured.
@@ -56,7 +64,7 @@ Leave SSID empty to skip NTP sync entirely. Credentials are stored in `build/sdk
 
 Note: many cheap CC1101 modules are clones that return `0x0F` from the VERSION register instead of the genuine TI value `0x14`. They work fine for OOK receive.
 
-**BME680 wiring** (pins defined at the top of `main/bme680.cc`):
+**BME680 wiring** (bus pins defined in `main/main.cc`, address at the top of `main/bme680.cc`):
 
 | BME680 pin | GPIO |
 |------------|------|
@@ -65,6 +73,8 @@ Note: many cheap CC1101 modules are clones that return `0x0F` from the VERSION r
 | I2C addr   | 0x77 |
 
 The sensor runs warm; `bme680.cc` subtracts a 2.0°C calibration offset from raw temperature readings.
+
+**Touch (GT911, built into the panel):** shares the same I2C bus as the BME680 (SDA 45 / SCL 46, bus created once in `main.cc` and passed to both drivers). INT = GPIO 42, RST = GPIO 40, I2C addr 0x5D. Initialized in `main/touch_input.cc` as an LVGL pointer indev.
 
 ## Architecture
 
@@ -87,6 +97,7 @@ After startup, three sensor tasks run independently and communicate with the UI 
 
 - **`radio_task`** (priority 5) — drains `SignalCapture` queue, feeds edges to `AcuriteDecoder`; on a valid packet, updates `s_state.outdoor_*` under mutex and notifies the UI task.
 - **`bme_task`** (priority 2) — reads BME680 every 10 s; updates `s_state.indoor_*` under mutex and notifies the UI task.
+- **`report_task`** (priority 1, only when WiFi is configured) — self-paced: every 60 s (15/30 s backoff after a failure) it snapshots `WeatherState` and HTTP-GETs a report if `ntp_synced && indoor_valid && outdoor_valid` and the outdoor data is under 30 min old. Success clears the on-screen `report:` error badge; failures retry on the timer, so the badge always self-clears once the server is reachable (retries are deliberately NOT coupled to RF packet arrival).
 - **`ntp_sync_task`** (priority 1) — syncs NTP immediately at startup, then retries every 60 s on failure or re-syncs daily on success. On sync, sets `s_state.ntp_synced = true` under mutex and notifies the UI task.
 - **UI task (`run_task`, core 1)** — blocks on `xTaskNotifyWait` (5 ms timeout). On notification (sensor update or 1-second clock tick), takes a snapshot of `WeatherState` under the mutex, calls `weather_display.render(snapshot)`, then `lv_timer_handler()`.
 
@@ -140,6 +151,8 @@ In IDF 6.0 vs 5.x, two components were absorbed into larger ones:
 | `main/weather_state.h` | Shared `WeatherState` struct — outdoor (AcuRite) and indoor (BME680) readings |
 | `main/acurite.cc` | AcuRite 592TXR OOK-PWM decoder; checksum, packet layout, adaptive thresholds |
 | `main/ntp_sync.cc` | WiFi connect + SNTP sync; calls `NtpStatusCb` at each stage |
+| `main/log_ring.cc` | PSRAM ring buffer capturing all log output (esp_log vprintf hook) |
+| `main/touch_input.cc` | GT911 touch driver + LVGL pointer indev; **touch pin definitions** |
 | `main/lv_font_sourcesanspro_bold36.c` | 36pt bold Source Sans Pro font |
 | `main/lv_font_sourcesanspro_bold72.c` | 72pt bold Source Sans Pro font |
 | `main/lv_font_sourcesanspro_bold300.c` | 300pt bold Source Sans Pro font (large outdoor temp display) |

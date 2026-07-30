@@ -17,8 +17,21 @@ public:
     void showRadioError(const char * msg);
     void setReportError(const char * msg);  // nullptr clears
 
+    // Log view: full-screen scrollable log text, toggled by touch.
+    // text passed to setLogText must stay valid until the next call.
+    void showLogView();
+    void showMainView();
+    bool logViewActive() const { return m_log_active; }
+    void setLogText(const char * text);
+
 private:
     lv_obj_t * m_screen;
+
+    // Log view screen
+    lv_obj_t * m_log_screen = nullptr;
+    lv_obj_t * m_log_container = nullptr;
+    lv_obj_t * m_log_label = nullptr;
+    bool m_log_active = false;
 
     // Right column: outdoor temperature and humidity
     lv_obj_t * m_outdoor_temp_int_label;

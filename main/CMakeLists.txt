@@ -8,6 +8,8 @@ idf_component_register(
         acurite.cc
         weather_display.cc
         weather_report.cc
+        log_ring.cc
+        touch_input.cc
         wifi_manager.cc
         ntp_sync.cc
         lv_font_sourcesanspro_bold300.c

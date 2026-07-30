@@ -11,9 +11,7 @@
 
 static const char * TAG = "Bme680";
 
-static constexpr gpio_num_t BME680_SDA_PIN   = GPIO_NUM_45;
-static constexpr gpio_num_t BME680_SCL_PIN   = GPIO_NUM_46;
-static constexpr uint8_t    BME680_I2C_ADDR  = 0x77;
+static constexpr uint8_t BME680_I2C_ADDR = 0x77;
 
 // Sensor runs warm; subtract 3.6°F (2.0°C) to correct readings.
 static constexpr float TEMP_CALIBRATION_OFFSET_C = 2.0f;
@@ -53,30 +51,20 @@ Bme680::Bme680() :
     memset(&m_conf, 0, sizeof(m_conf));
 }
 
-void Bme680::init() {
+void Bme680::init(i2c_master_bus_handle_t bus) {
     if (m_initialized) {
         return;
     }
 
+    m_bus = bus;
+    if (m_bus == nullptr) {
+        return;
+    }
+
+    // The bus is shared with the touch controller — never delete it here.
     if (m_dev) {
         i2c_master_bus_rm_device(m_dev);
         m_dev = nullptr;
-    }
-    if (m_bus) {
-        i2c_del_master_bus(m_bus);
-        m_bus = nullptr;
-    }
-
-    i2c_master_bus_config_t bus_cfg = {};
-    bus_cfg.i2c_port = I2C_NUM_0;
-    bus_cfg.sda_io_num = BME680_SDA_PIN;
-    bus_cfg.scl_io_num = BME680_SCL_PIN;
-    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
-    bus_cfg.glitch_ignore_cnt = 7;
-    bus_cfg.flags.enable_internal_pullup = true;
-    if (i2c_new_master_bus(&bus_cfg, &m_bus) != ESP_OK) {
-        eprintf(TAG, "i2c_new_master_bus failed");
-        return;
     }
 
     i2c_device_config_t dev_cfg = {};

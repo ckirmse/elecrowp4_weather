@@ -106,6 +106,8 @@ static lv_obj_t * make_panel(lv_obj_t * parent, int x, int y, int w, int h) {
     lv_obj_set_style_radius(panel, 12, 0);
     lv_obj_set_style_pad_all(panel, 0, 0);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    // Let taps pass through to the screen, which toggles the log view.
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     return panel;
 }
 
@@ -123,6 +125,7 @@ static lv_obj_t * make_flex_row(lv_obj_t * panel, lv_flex_align_t cross_align) {
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_align(row, LV_ALIGN_CENTER, 0, 10);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
     return row;
 }
 
@@ -323,8 +326,74 @@ void WeatherDisplay::init(Display & display) {
     lv_obj_set_style_radius(m_stale_label, 4, 0);
     lv_obj_align(m_stale_label, LV_ALIGN_BOTTOM_RIGHT, -16, -8);
 
+    // Tap anywhere on the main screen to open the log view.
+    lv_obj_add_event_cb(m_screen, [](lv_event_t * e) {
+        WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+        self->showLogView();
+    }, LV_EVENT_CLICKED, this);
+
+    // ── Log view screen ─────────────────────────────────────────────────────────
+    m_log_screen = lv_obj_create(NULL);
+    lv_obj_add_style(m_log_screen, &m_style_dark_bg, 0);
+    lv_obj_clear_flag(m_log_screen, LV_OBJ_FLAG_SCROLLABLE);
+
+    m_log_container = lv_obj_create(m_log_screen);
+    lv_obj_set_pos(m_log_container, MARGIN, MARGIN);
+    lv_obj_set_size(m_log_container, 1024 - 2 * MARGIN, 600 - 2 * MARGIN);
+    lv_obj_set_style_bg_opa(m_log_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(m_log_container, 0, 0);
+    lv_obj_set_style_pad_all(m_log_container, 4, 0);
+
+    m_log_label = lv_label_create(m_log_container);
+    lv_label_set_text_static(m_log_label, "");
+    lv_obj_add_style(m_log_label, &m_style_small, 0);
+    lv_obj_set_style_text_color(m_log_label, COLOR_TEXT, 0);
+    lv_obj_set_width(m_log_label, 1024 - 2 * MARGIN - 8);
+    lv_label_set_long_mode(m_log_label, LV_LABEL_LONG_WRAP);
+
+    // Back button (top-right) returns to the weather screen; drag still scrolls.
+    lv_obj_t * back_btn = lv_button_create(m_log_screen);
+    lv_obj_set_size(back_btn, 64, 48);
+    lv_obj_align(back_btn, LV_ALIGN_TOP_RIGHT, -8, 8);
+    lv_obj_set_style_bg_color(back_btn, COLOR_ACCENT, 0);
+    lv_obj_t * back_label = lv_label_create(back_btn);
+    lv_label_set_text(back_label, "X");
+    lv_obj_add_style(back_label, &m_style_date, 0);
+    lv_obj_center(back_label);
+    lv_obj_add_event_cb(back_btn, [](lv_event_t * e) {
+        WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+        self->showMainView();
+    }, LV_EVENT_CLICKED, this);
+
     lv_scr_load(m_screen);
     lprintf(TAG, "Weather UI ready");
+}
+
+void WeatherDisplay::showLogView() {
+    if (m_log_active) {
+        return;
+    }
+    m_log_active = true;
+    lv_scr_load(m_log_screen);
+}
+
+void WeatherDisplay::showMainView() {
+    if (!m_log_active) {
+        return;
+    }
+    m_log_active = false;
+    lv_scr_load(m_screen);
+}
+
+void WeatherDisplay::setLogText(const char * text) {
+    // Stick to the bottom on refresh unless the user has scrolled up.
+    bool at_bottom = lv_obj_get_scroll_bottom(m_log_container) < 40;
+    lv_label_set_text_static(m_log_label, text);
+    lv_obj_update_layout(m_log_container);
+    if (at_bottom) {
+        lv_obj_scroll_to_y(m_log_container, lv_obj_get_scroll_y(m_log_container) +
+            lv_obj_get_scroll_bottom(m_log_container), LV_ANIM_OFF);
+    }
 }
 
 void WeatherDisplay::showStatus(const char * msg) {
