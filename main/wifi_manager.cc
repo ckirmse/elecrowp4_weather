@@ -23,6 +23,17 @@ static WifiStatusCb s_status_cb;
 static volatile bool s_connected;
 static int s_backoff_sec = 1;
 static esp_timer_handle_t s_reconnect_timer;
+static bool s_mdns_started;
+
+// Restart mdns so multicast group membership is re-established — after a WiFi
+// reconnect the radio's multicast filter state can be lost, leaving the device
+// deaf to mDNS responses.
+static void restart_mdns() {
+    mdns_free();
+    ESP_ERROR_CHECK(mdns_init());
+    ESP_ERROR_CHECK(mdns_hostname_set("weatherstation"));
+    lprintf(TAG, "mdns restarted");
+}
 
 static void reconnect_timer_cb(void *) {
     lprintf(TAG, "Reconnecting...");
@@ -44,7 +55,13 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         if (s_status_cb) {
             s_status_cb("WiFi disconnected, retrying...");
         }
-        ESP_ERROR_CHECK(esp_timer_start_once(s_reconnect_timer, (uint64_t)s_backoff_sec * 1'000'000));
+        // Overlapping disconnect events are normal (e.g. a failed connect
+        // attempt fires another one); the timer may already be armed.
+        esp_err_t timer_err = esp_timer_start_once(
+            s_reconnect_timer, (uint64_t)s_backoff_sec * 1'000'000);
+        if (timer_err != ESP_OK && timer_err != ESP_ERR_INVALID_STATE) {
+            ESP_ERROR_CHECK(timer_err);
+        }
         s_backoff_sec *= 2;
         if (s_backoff_sec > WIFI_BACKOFF_MAX_SEC) {
             s_backoff_sec = WIFI_BACKOFF_MAX_SEC;
@@ -60,6 +77,13 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         s_backoff_sec = 1;
         s_connected = true;
         xEventGroupSetBits(s_wifi_events, CONNECTED_BIT);
+        if (s_mdns_started) {
+            restart_mdns();
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        lprintf(TAG, "Lost IP");
+        s_connected = false;
+        xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
     }
 }
 
@@ -97,7 +121,7 @@ void wifiManagerInit(WifiStatusCb cb) {
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL));
+        IP_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
 
     wifi_config_t wcfg = {};
     snprintf((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), "%s", CONFIG_WIFI_SSID);
@@ -106,13 +130,16 @@ void wifiManagerInit(WifiStatusCb cb) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    // Modem power save: radio sleeps between DTIM beacons while associated.
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MAX_MODEM));
+    // Minimum modem power save: wake every DTIM beacon, which is when the AP
+    // sends buffered multicast — MAX_MODEM sleeps through those and drops the
+    // mDNS responses .local resolution depends on.
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
 
     lprintf(TAG, "Connecting to \"%s\"...", CONFIG_WIFI_SSID);
 
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set("weatherstation"));
+    s_mdns_started = true;
 }
 
 bool wifiManagerIsConnected() {

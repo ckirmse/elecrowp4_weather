@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -250,6 +251,9 @@ static void report_task(void *) {
             data.outdoor_temp_f = snapshot.outdoor_temp_f;
             data.outdoor_humidity = snapshot.outdoor_humidity;
             data.indoor_pressure_hpa = snapshot.indoor_pressure_hpa;
+            lprintf(TAG, "Internal heap: %u free, %u min free",
+                (unsigned)esp_get_free_internal_heap_size(),
+                (unsigned)esp_get_minimum_free_heap_size());
             ok = weatherReportSend(data, err_buf, sizeof(err_buf));
         }
 
