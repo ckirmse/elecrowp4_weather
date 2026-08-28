@@ -2,6 +2,7 @@
 
 #include "ntp_sync.h"
 #include "log_util.h"
+#include "net_health.h"
 #include "wifi_manager.h"
 
 #include "esp_netif_sntp.h"
@@ -26,7 +27,16 @@ bool ntpSyncTime(NtpStatusCb cb) {
         cb("Getting time...");
     }
     esp_sntp_config_t sntp_cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-    ESP_ERROR_CHECK(esp_netif_sntp_init(&sntp_cfg));
+    esp_err_t init_err = esp_netif_sntp_init(&sntp_cfg);
+    if (init_err != ESP_OK) {
+        // Don't abort: a reboot here would erase the on-device log evidence.
+        eprintf(TAG, "esp_netif_sntp_init failed (%s)", esp_err_to_name(init_err));
+        if (cb) {
+            cb("Time sync failed");
+        }
+        netHealthReportResult(false);
+        return false;
+    }
 
     bool synced = false;
     if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(SNTP_TIMEOUT_MS)) == ESP_OK) {
@@ -49,5 +59,6 @@ bool ntpSyncTime(NtpStatusCb cb) {
     }
 
     esp_netif_sntp_deinit();
+    netHealthReportResult(synced);
     return synced;
 }

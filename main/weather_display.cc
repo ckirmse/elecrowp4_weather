@@ -365,6 +365,42 @@ void WeatherDisplay::init(Display & display) {
         self->showMainView();
     }, LV_EVENT_CLICKED, this);
 
+    // Paging buttons: the ring holds far more than fits in one label, so
+    // "older" / "newer" step the displayed window back and forth through history.
+    struct PageBtn {
+        const char * text;
+        int x_offset;
+        bool older;
+    };
+    static const PageBtn page_btns[] = {
+        {"< older", -8 - 64 - 8 - 96 - 8, true},
+        {"newer >", -8 - 64 - 8, false},
+    };
+    for (const PageBtn & pb : page_btns) {
+        lv_obj_t * btn = lv_button_create(m_log_screen);
+        lv_obj_set_size(btn, 96, 48);
+        lv_obj_align(btn, LV_ALIGN_TOP_RIGHT, pb.x_offset, 8);
+        lv_obj_set_style_bg_color(btn, COLOR_ACCENT, 0);
+        lv_obj_t * lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, pb.text);
+        lv_obj_add_style(lbl, &m_style_medium, 0);
+        lv_obj_center(lbl);
+        lv_obj_set_user_data(btn, (void *)(pb.older ? 1 : 0));
+        lv_obj_add_event_cb(btn, [](lv_event_t * e) {
+            WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+            lv_obj_t * target = (lv_obj_t *)lv_event_get_target(e);
+            self->pageLog(lv_obj_get_user_data(target) != nullptr);
+        }, LV_EVENT_CLICKED, this);
+    }
+
+    m_log_page_label = lv_label_create(m_log_screen);
+    lv_label_set_text(m_log_page_label, "");
+    lv_obj_add_style(m_log_page_label, &m_style_medium, 0);
+    lv_obj_set_style_text_color(m_log_page_label, COLOR_ACCENT, 0);
+    lv_obj_set_style_bg_opa(m_log_page_label, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(m_log_page_label, 4, 0);
+    lv_obj_align(m_log_page_label, LV_ALIGN_TOP_RIGHT, -8 - 64 - 8 - 96 - 8 - 96 - 12, 16);
+
     lv_scr_load(m_screen);
     lprintf(TAG, "Weather UI ready");
 }
@@ -386,13 +422,46 @@ void WeatherDisplay::showMainView() {
 }
 
 void WeatherDisplay::setLogText(const char * text) {
-    // Stick to the bottom on refresh unless the user has scrolled up.
-    bool at_bottom = lv_obj_get_scroll_bottom(m_log_container) < 40;
+    // On the live tail, stick to the bottom on refresh unless the user has
+    // scrolled up. After paging, jump to the end that joins the previous window.
+    bool at_bottom = m_log_back_offset == 0 && lv_obj_get_scroll_bottom(m_log_container) < 40;
     lv_label_set_text_static(m_log_label, text);
     lv_obj_update_layout(m_log_container);
-    if (at_bottom) {
+    if (m_log_scroll_request == LogScroll::Top) {
+        lv_obj_scroll_to_y(m_log_container, 0, LV_ANIM_OFF);
+    } else if (at_bottom || m_log_scroll_request == LogScroll::Bottom) {
         lv_obj_scroll_to_y(m_log_container, lv_obj_get_scroll_y(m_log_container) +
             lv_obj_get_scroll_bottom(m_log_container), LV_ANIM_OFF);
+    }
+    m_log_scroll_request = LogScroll::None;
+}
+
+static constexpr size_t LOG_PAGE_STEP_BYTES = 24 * 1024;
+
+void WeatherDisplay::pageLog(bool older) {
+    if (older) {
+        m_log_back_offset += LOG_PAGE_STEP_BYTES;
+        m_log_scroll_request = LogScroll::Bottom;
+    } else {
+        m_log_back_offset = m_log_back_offset > LOG_PAGE_STEP_BYTES
+            ? m_log_back_offset - LOG_PAGE_STEP_BYTES : 0;
+        m_log_scroll_request = LogScroll::Top;
+    }
+    updateLogPageLabel();
+}
+
+void WeatherDisplay::clampLogBackOffset(size_t max_offset) {
+    if (m_log_back_offset > max_offset) {
+        m_log_back_offset = max_offset;
+        updateLogPageLabel();
+    }
+}
+
+void WeatherDisplay::updateLogPageLabel() {
+    if (m_log_back_offset == 0) {
+        lv_label_set_text(m_log_page_label, "");
+    } else {
+        lv_label_set_text_fmt(m_log_page_label, "-%u KB", (unsigned)(m_log_back_offset / 1024));
     }
 }
 

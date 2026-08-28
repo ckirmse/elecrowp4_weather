@@ -13,5 +13,9 @@ void wifiManagerInit(WifiStatusCb cb = nullptr);
 
 bool wifiManagerIsConnected();
 
+// Last C6 co-processor heartbeat: running count and esp_timer time of receipt
+// (0 if none yet).
+void wifiManagerHeartbeat(uint32_t * count, int64_t * last_us);
+
 // Blocks until connected or timeout. Returns true if connected.
 bool wifiManagerWaitConnected(uint32_t timeout_ms);

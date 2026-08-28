@@ -67,6 +67,14 @@ static bool resolve_local_host(const char * host, esp_ip4_addr_t * addr) {
     return false;
 }
 
+const char * weatherReportHost() {
+    static char host[64];
+    if (host[0] == '\0' && !parse_url_host(REPORT_URL_FMT, host, sizeof(host))) {
+        host[0] = '\0';
+    }
+    return host;
+}
+
 bool weatherReportSend(const ReportData & data, char * err_buf, size_t err_len) {
     char url[160];
     snprintf(url, sizeof(url), REPORT_URL_FMT,
@@ -121,11 +129,10 @@ bool weatherReportSend(const ReportData & data, char * err_buf, size_t err_len) 
         eprintf(TAG, "Report failed: %s (%s)", esp_err_to_name(err), final_url);
         snprintf(err_buf, err_len, "report: %s", esp_err_to_name(err));
         esp_http_client_cleanup(client);
-        // The cached IP may be stale (server changed address); drop it so the
-        // next attempt re-queries.
-        if (is_local) {
-            s_cached_ip_valid = false;
-        }
+        // Deliberately keep the cached IP: every attempt re-queries mdns first
+        // and overwrites the cache on success, so a changed server address is
+        // still picked up — but clearing it here made "no cached IP" permanent
+        // whenever mdns was the thing that had broken.
         return false;
     }
 

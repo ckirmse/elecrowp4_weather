@@ -23,7 +23,7 @@ To attach the monitor to a running device **without resetting it** (e.g. to insp
 idf.py -B build -DSDKCONFIG=build/sdkconfig monitor --no-reset
 ```
 
-Recent logs are also viewable on-device: tapping the screen switches to a scrollable log view (backed by a 32 KB PSRAM ring buffer capturing all log output); the X button returns to the weather screen.
+Recent logs are also viewable on-device: tapping the screen switches to a scrollable log view backed by a 1 MB PSRAM ring buffer capturing all log output (roughly days of history). The view shows a 32 KB window; `< older` / `newer >` buttons page through the ring (a `-N KB` badge shows how far back you are) and the X button returns to the weather screen. Every `lprintf`/`eprintf` line carries a local wall-clock `HH:MM:SS` prefix once NTP has synced (`--:--:--` before), plus the uptime-ms stamp, so a failure found hours later can be placed in time.
 
 The `-DSDKCONFIG=` flag keeps the generated sdkconfig isolated inside the build directory, matching CIC project convention for P4.
 
@@ -47,7 +47,9 @@ Leave SSID empty to skip NTP sync entirely. Credentials are stored in `build/sdk
 
 **Board:** Elecrow CrowPanel Advanced 7" P4 (ESP32-P4, 32MB PSRAM, 16MB flash, 1024×600 MIPI-DSI display via EK79007)
 
-**WiFi:** The ESP32-P4 has no native WiFi. The board includes an ESP32-C6 companion chip connected via 1-bit SDIO (slot 1). This is handled by `esp_hosted` + `esp_wifi_remote` components, configured in `sdkconfig.defaults`. WiFi behaves like normal `esp_wifi` from application code, but if WiFi is broken, investigate the SDIO transport (GPIO reset pin 32, CLK/CMD/D0 on pins 18/19/14).
+**WiFi:** The ESP32-P4 has no native WiFi. The board includes an ESP32-C6 companion chip connected via 1-bit SDIO (slot 1). This is handled by `esp_hosted` + `esp_wifi_remote` components, configured in `sdkconfig.defaults`. WiFi behaves like normal `esp_wifi` from application code (every `esp_wifi_*` call is a synchronous RPC to the C6 with a 5 s timeout), but if WiFi is broken, investigate the SDIO transport (GPIO reset pin 32, CLK/CMD/D0 on pins 18/19/14). `wifi_manager.cc` enables a 30 s C6 heartbeat and logs `ESP_HOSTED_EVENT`s; a hard SDIO transport failure makes esp_hosted reboot the P4 by itself.
+
+**mDNS:** initialised once in `wifiManagerInit()` and never freed. The mdns component re-enables its multicast socket on `IP_EVENT_STA_GOT_IP` itself; do not add an `mdns_free()`/`mdns_init()` restart — it raced `report_task`'s blocking `mdns_query_a()` and could leave mDNS silently dead.
 
 **CC1101 wiring** (update `main/cc1101.h` if pins change):
 
@@ -98,6 +100,7 @@ After startup, three sensor tasks run independently and communicate with the UI 
 - **`radio_task`** (priority 5) — drains `SignalCapture` queue, feeds edges to `AcuriteDecoder`; on a valid packet, updates `s_state.outdoor_*` under mutex and notifies the UI task.
 - **`bme_task`** (priority 2) — reads BME680 every 10 s; updates `s_state.indoor_*` under mutex and notifies the UI task.
 - **`report_task`** (priority 1, only when WiFi is configured) — self-paced: every 60 s (15/30 s backoff after a failure) it snapshots `WeatherState` and HTTP-GETs a report if `ntp_synced && indoor_valid && outdoor_valid` and the outdoor data is under 30 min old. Success clears the on-screen `report:` error badge; failures retry on the timer, so the badge always self-clears once the server is reachable (retries are deliberately NOT coupled to RF packet arrival).
+- **`net_health_task`** (priority 1, `main/net_health.cc`, only when WiFi is configured) — diagnostics only, never takes recovery action. Every 60 s it pings the gateway; combined with the latest app result (`netHealthReportResult()` fed by `report_task` and `ntpSyncTime()`) it tracks a healthy/DEGRADED state. On each transition, every 10 min while degraded, and hourly while healthy it logs one `NET ...:` line covering every layer: WiFi RSSI/channel, IP/gateway/DNS/DHCP state, gateway ping, DNS lookup, mDNS lookup of the report host, C6 heartbeat age, and internal heap free/min/largest-block. When the network dies while WiFi still looks connected, that line is what identifies the failing layer.
 - **`ntp_sync_task`** (priority 1) — syncs NTP immediately at startup, then retries every 60 s on failure or re-syncs daily on success. On sync, sets `s_state.ntp_synced = true` under mutex and notifies the UI task.
 - **UI task (`run_task`, core 1)** — blocks on `xTaskNotifyWait` (5 ms timeout). On notification (sensor update or 1-second clock tick), takes a snapshot of `WeatherState` under the mutex, calls `weather_display.render(snapshot)`, then `lv_timer_handler()`.
 

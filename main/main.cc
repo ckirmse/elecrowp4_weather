@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "driver/i2c_master.h"
 #include "esp_heap_caps.h"
@@ -21,6 +22,7 @@
 #include "display.h"
 #include "log_ring.h"
 #include "log_util.h"
+#include "net_health.h"
 #include "ntp_sync.h"
 #include "signal_capture.h"
 #include "touch_input.h"
@@ -33,25 +35,42 @@ static const char * TAG = "Main";
 
 // ─── Logging helpers ─────────────────────────────────────────────────────────
 
+// Wall-clock HH:MM:SS (local time) once NTP has set the clock, so a failure
+// found in the on-screen log hours later can be placed in time. Uptime ms is
+// kept alongside for correlating with the serial monitor.
+static void log_prefix(char * buf, size_t len) {
+    time_t now = time(nullptr);
+    if (now > 1'600'000'000) {
+        struct tm t;
+        localtime_r(&now, &t);
+        snprintf(buf, len, "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
+    } else {
+        snprintf(buf, len, "--:--:--");
+    }
+}
+
+static void log_writev(esp_log_level_t level, const char * color, const char * letter,
+        const char * tag, const char * fmt, va_list args) {
+    char clock[16];
+    log_prefix(clock, sizeof(clock));
+    char full_fmt[256];
+    snprintf(full_fmt, sizeof(full_fmt),
+        "%s%s %s (%" PRIu32 ") %s: %s" LOG_RESET_COLOR "\n",
+        color, letter, clock, esp_log_timestamp(), tag, fmt);
+    esp_log_writev(level, tag, full_fmt, args);
+}
+
 void lprintf(const char * tag, const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    char full_fmt[256];
-    snprintf(full_fmt, sizeof(full_fmt),
-        "%s%s (%" PRIu32 ") %s: %s" LOG_RESET_COLOR "\n",
-        LOG_COLOR_I, "I", esp_log_timestamp(), tag, fmt);
-    esp_log_writev(ESP_LOG_INFO, tag, full_fmt, args);
+    log_writev(ESP_LOG_INFO, LOG_COLOR_I, "I", tag, fmt, args);
     va_end(args);
 }
 
 void eprintf(const char * tag, const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    char full_fmt[256];
-    snprintf(full_fmt, sizeof(full_fmt),
-        "%s%s (%" PRIu32 ") %s: %s" LOG_RESET_COLOR "\n",
-        LOG_COLOR_E, "E", esp_log_timestamp(), tag, fmt);
-    esp_log_writev(ESP_LOG_ERROR, tag, full_fmt, args);
+    log_writev(ESP_LOG_ERROR, LOG_COLOR_E, "E", tag, fmt, args);
     va_end(args);
 }
 
@@ -251,10 +270,8 @@ static void report_task(void *) {
             data.outdoor_temp_f = snapshot.outdoor_temp_f;
             data.outdoor_humidity = snapshot.outdoor_humidity;
             data.indoor_pressure_hpa = snapshot.indoor_pressure_hpa;
-            lprintf(TAG, "Internal heap: %u free, %u min free",
-                (unsigned)esp_get_free_internal_heap_size(),
-                (unsigned)esp_get_minimum_free_heap_size());
             ok = weatherReportSend(data, err_buf, sizeof(err_buf));
+            netHealthReportResult(ok);
         }
 
         if (ok) {
@@ -296,6 +313,7 @@ static void run_task(void * arg) {
 
     // Capture all log output into PSRAM for the on-screen log view.
     logRingInit();
+    lprintf(TAG, "Boot: reset reason %d, built " __DATE__ " " __TIME__, (int)esp_reset_reason());
 
     // DFS only; light sleep would stop MIPI-DSI scan-out on this always-on display.
     esp_pm_config_t pm_config = {};
@@ -352,6 +370,7 @@ static void run_task(void * arg) {
         wifiManagerInit(on_ntp_status);
         xTaskCreate(ntp_sync_task, "NtpSync", 4 * 8192, nullptr, 1, nullptr);
         xTaskCreate(report_task, "Report", 4 * 8192, nullptr, 1, nullptr);
+        netHealthInit();
     }
 
     // 1-second clock timer.
@@ -370,6 +389,7 @@ static void run_task(void * arg) {
 
     int64_t last_tick_us = esp_timer_get_time();
     int64_t last_log_refresh_us = 0;
+    size_t last_log_offset = 0;
 
     while (true) {
         uint32_t notif_val = 0;
@@ -416,12 +436,19 @@ static void run_task(void * arg) {
             weather_display.render(snapshot);
         }
 
-        // Refresh the log view once per second while it's visible.
-        if (log_text != nullptr && weather_display.logViewActive() &&
-                now - last_log_refresh_us >= 1'000'000LL) {
-            last_log_refresh_us = now;
-            logRingSnapshot(log_text, LOG_TEXT_CAP);
-            weather_display.setLogText(log_text);
+        // Refresh the log view once per second while it's visible, or at once
+        // when the user pages through history.
+        if (log_text != nullptr && weather_display.logViewActive()) {
+            size_t stored = logRingStoredBytes();
+            size_t max_offset = stored > LOG_TEXT_CAP - 1 ? stored - (LOG_TEXT_CAP - 1) : 0;
+            weather_display.clampLogBackOffset(max_offset);
+            size_t offset = weather_display.logViewBackOffset();
+            if (offset != last_log_offset || now - last_log_refresh_us >= 1'000'000LL) {
+                last_log_refresh_us = now;
+                last_log_offset = offset;
+                logRingSnapshotAt(log_text, LOG_TEXT_CAP, offset);
+                weather_display.setLogText(log_text);
+            }
         }
 
         lv_timer_handler();

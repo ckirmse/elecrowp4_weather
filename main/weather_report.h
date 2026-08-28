@@ -12,3 +12,6 @@ struct ReportData {
 // Returns true on a 2xx response; on failure fills err_buf with a short
 // message suitable for the display.
 bool weatherReportSend(const ReportData & data, char * err_buf, size_t err_len);
+
+// Host name from the report URL (e.g. "mario.local"); empty string if unparsable.
+const char * weatherReportHost();

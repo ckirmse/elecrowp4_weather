@@ -4,6 +4,7 @@
 #include "log_util.h"
 
 #include "esp_event.h"
+#include "esp_hosted.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -18,6 +19,7 @@ static const char * TAG = "WifiMgr";
 #define CONNECTED_BIT BIT0
 #define WIFI_BACKOFF_MAX_SEC 30
 #define WIFI_WATCHDOG_PERIOD_SEC 60
+#define HOSTED_HEARTBEAT_PERIOD_SEC 30
 
 static EventGroupHandle_t s_wifi_events;
 static WifiStatusCb s_status_cb;
@@ -25,17 +27,13 @@ static volatile bool s_connected;
 static int s_backoff_sec = 1;
 static esp_timer_handle_t s_reconnect_timer;
 static esp_timer_handle_t s_watchdog_timer;
-static bool s_mdns_started;
+static volatile uint32_t s_heartbeat_count;
+static volatile int64_t s_heartbeat_last_us;
 
-// Restart mdns so multicast group membership is re-established — after a WiFi
-// reconnect the radio's multicast filter state can be lost, leaving the device
-// deaf to mDNS responses.
-static void restart_mdns() {
-    mdns_free();
-    ESP_ERROR_CHECK(mdns_init());
-    ESP_ERROR_CHECK(mdns_hostname_set("weatherstation"));
-    lprintf(TAG, "mdns restarted");
-}
+// NOTE: mdns is initialised once and never freed. It re-enables its own
+// multicast PCB on IP_EVENT_STA_GOT_IP from its own task; freeing/re-initing it
+// from the event task raced report_task's blocking mdns_query_a() (deleted
+// semaphore → hang) and could leave the PCB silently disabled forever.
 
 // Overlapping arm attempts are normal (e.g. a failed connect attempt fires
 // another disconnect event); the timer may already be running.
@@ -81,6 +79,37 @@ static void watchdog_timer_cb(void *) {
     }
 }
 
+// esp_hosted posts these on the default loop. A real SDIO transport failure is
+// followed by esp_hosted itself rebooting the host
+// (CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE), so these are log-only.
+static void on_hosted_event(int32_t id, void * data) {
+    switch (id) {
+        case ESP_HOSTED_EVENT_CP_HEARTBEAT:
+            if (s_heartbeat_last_us == 0) {
+                lprintf(TAG, "C6 heartbeat active");
+            }
+            s_heartbeat_count = ((esp_hosted_event_heartbeat_t *)data)->heartbeat;
+            s_heartbeat_last_us = esp_timer_get_time();
+            break;
+        case ESP_HOSTED_EVENT_CP_INIT:
+            lprintf(TAG, "C6 co-processor init (reason %d)",
+                (int)((esp_hosted_event_init_t *)data)->reason);
+            break;
+        case ESP_HOSTED_EVENT_TRANSPORT_UP:
+            lprintf(TAG, "C6 transport up");
+            break;
+        case ESP_HOSTED_EVENT_TRANSPORT_DOWN:
+            eprintf(TAG, "C6 transport down");
+            break;
+        case ESP_HOSTED_EVENT_TRANSPORT_FAILURE:
+            eprintf(TAG, "C6 transport FAILURE");
+            break;
+        default:
+            lprintf(TAG, "hosted event %d", (int)id);
+            break;
+    }
+}
+
 static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         lprintf(TAG, "WiFi STA started, connecting...");
@@ -113,9 +142,6 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         s_backoff_sec = 1;
         s_connected = true;
         xEventGroupSetBits(s_wifi_events, CONNECTED_BIT);
-        if (s_mdns_started) {
-            restart_mdns();
-        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         lprintf(TAG, "Lost IP");
         s_connected = false;
@@ -127,6 +153,13 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         if (err != ESP_OK) {
             eprintf(TAG, "esp_wifi_disconnect failed (%s)", esp_err_to_name(err));
         }
+    } else if (base == ESP_HOSTED_EVENT) {
+        on_hosted_event(id, data);
+    } else if (base == WIFI_EVENT || base == IP_EVENT) {
+        // Rare events we don't act on (STA_CONNECTED, BEACON_TIMEOUT, channel
+        // changes, ...) — logged because they are exactly the clues needed when
+        // reconstructing a network failure from the on-screen log hours later.
+        lprintf(TAG, "%s event %d", base == WIFI_EVENT ? "WiFi" : "IP", (int)id);
     }
 }
 
@@ -172,6 +205,8 @@ void wifiManagerInit(WifiStatusCb cb) {
         WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
 
     wifi_config_t wcfg = {};
     snprintf((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), "%s", CONFIG_WIFI_SSID);
@@ -185,15 +220,26 @@ void wifiManagerInit(WifiStatusCb cb) {
     // mDNS responses .local resolution depends on.
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
 
+    // Periodic C6 heartbeat: proves the SDIO link and co-processor are alive
+    // independently of WiFi traffic (reported by the net_health probe).
+    esp_err_t hb_err = esp_hosted_configure_heartbeat(true, HOSTED_HEARTBEAT_PERIOD_SEC);
+    if (hb_err != ESP_OK) {
+        eprintf(TAG, "esp_hosted_configure_heartbeat failed (%s)", esp_err_to_name(hb_err));
+    }
+
     lprintf(TAG, "Connecting to \"%s\"...", CONFIG_WIFI_SSID);
 
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set("weatherstation"));
-    s_mdns_started = true;
 }
 
 bool wifiManagerIsConnected() {
     return s_connected;
+}
+
+void wifiManagerHeartbeat(uint32_t * count, int64_t * last_us) {
+    *count = s_heartbeat_count;
+    *last_us = s_heartbeat_last_us;
 }
 
 bool wifiManagerWaitConnected(uint32_t timeout_ms) {

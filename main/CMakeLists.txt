@@ -12,6 +12,7 @@ idf_component_register(
         touch_input.cc
         wifi_manager.cc
         ntp_sync.cc
+        net_health.cc
         lv_font_sourcesanspro_bold300.c
         lv_font_sourcesanspro_bold72.c
         lv_font_sourcesanspro_bold36.c
@@ -35,6 +36,8 @@ idf_component_register(
         esp_http_client
         nvs_flash
         mdns
+        lwip
+        esp_hosted
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_LVGL_H_INCLUDE_SIMPLE=1)

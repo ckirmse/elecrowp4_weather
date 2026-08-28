@@ -9,7 +9,9 @@
 
 #include "log_ring.h"
 
-static constexpr size_t LOG_RING_SIZE_BYTES = 32 * 1024;
+// 1 MB of PSRAM holds a couple of days of normal logging, so a failure that
+// isn't noticed for 12+ hours is still fully visible in the on-screen view.
+static constexpr size_t LOG_RING_SIZE_BYTES = 1024 * 1024;
 
 static char * s_buf;
 static size_t s_head;
@@ -69,30 +71,54 @@ void logRingInit() {
     s_orig_vprintf = esp_log_set_vprintf(ring_vprintf);
 }
 
-size_t logRingSnapshot(char * dst, size_t cap) {
+size_t logRingStoredBytes() {
+    if (s_buf == nullptr) {
+        return 0;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    size_t stored = s_wrapped ? LOG_RING_SIZE_BYTES : s_head;
+    xSemaphoreGive(s_mutex);
+    return stored;
+}
+
+size_t logRingSnapshotAt(char * dst, size_t cap, size_t back_offset) {
     if (s_buf == nullptr || cap == 0) {
         if (cap > 0) {
             dst[0] = '\0';
         }
         return 0;
     }
-    size_t out = 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (s_wrapped) {
-        size_t tail_len = LOG_RING_SIZE_BYTES - s_head;
-        if (tail_len > cap - 1) {
-            tail_len = cap - 1;
-        }
-        memcpy(dst, s_buf + s_head, tail_len);
-        out = tail_len;
+    size_t stored = s_wrapped ? LOG_RING_SIZE_BYTES : s_head;
+    if (back_offset > stored) {
+        back_offset = stored;
     }
-    size_t head_len = s_head;
-    if (head_len > cap - 1 - out) {
-        head_len = cap - 1 - out;
+    // Window is the `len` bytes ending `back_offset` bytes before the head.
+    size_t len = stored - back_offset;
+    if (len > cap - 1) {
+        len = cap - 1;
     }
-    memcpy(dst + out, s_buf, head_len);
-    out += head_len;
+    size_t end = (s_head + LOG_RING_SIZE_BYTES - back_offset) % LOG_RING_SIZE_BYTES;
+    size_t start = (end + LOG_RING_SIZE_BYTES - len) % LOG_RING_SIZE_BYTES;
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) {
+        dst[out++] = s_buf[(start + i) % LOG_RING_SIZE_BYTES];
+    }
     xSemaphoreGive(s_mutex);
     dst[out] = '\0';
+
+    // Drop a leading partial line when the window doesn't start at the oldest data.
+    if (len < stored - back_offset) {
+        char * nl = (char *)memchr(dst, '\n', out);
+        if (nl != nullptr && nl + 1 < dst + out) {
+            size_t skip = (size_t)(nl + 1 - dst);
+            memmove(dst, dst + skip, out - skip + 1);
+            out -= skip;
+        }
+    }
     return out;
+}
+
+size_t logRingSnapshot(char * dst, size_t cap) {
+    return logRingSnapshotAt(dst, cap, 0);
 }

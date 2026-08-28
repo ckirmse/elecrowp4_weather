@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <time.h>
 
 #include "lvgl.h"
@@ -23,6 +24,11 @@ public:
     void showMainView();
     bool logViewActive() const { return m_log_active; }
     void setLogText(const char * text);
+    // Paging through log history: bytes before the newest data at which the
+    // displayed window ends (0 = live tail). The UI loop clamps it to what the
+    // ring actually holds.
+    size_t logViewBackOffset() const { return m_log_back_offset; }
+    void clampLogBackOffset(size_t max_offset);
 
 private:
     lv_obj_t * m_screen;
@@ -31,7 +37,14 @@ private:
     lv_obj_t * m_log_screen = nullptr;
     lv_obj_t * m_log_container = nullptr;
     lv_obj_t * m_log_label = nullptr;
+    lv_obj_t * m_log_page_label = nullptr;
     bool m_log_active = false;
+    size_t m_log_back_offset = 0;
+    enum class LogScroll { None, Top, Bottom };
+    LogScroll m_log_scroll_request = LogScroll::None;
+
+    void pageLog(bool older);
+    void updateLogPageLabel();
 
     // Right column: outdoor temperature and humidity
     lv_obj_t * m_outdoor_temp_int_label;
