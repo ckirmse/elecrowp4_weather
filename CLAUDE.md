@@ -8,8 +8,10 @@ This is an ESP32-P4 weather station that displays outdoor conditions (temperatur
 
 ## Build Commands
 
+ESP-IDF v6.1 is installed with the ESP-IDF Installation Manager (eim, https://docs.espressif.com/projects/idf-im-ui/) under `~/.espressif/`. `tools/idf_env.sh` activates it (and pins the version tag); never source `~/esp/esp-idf/export.sh`.
+
 ```bash
-source $HOME/esp/esp-idf/export.sh
+. tools/idf_env.sh
 export IDF_TARGET=esp32p4
 idf.py -B build -DSDKCONFIG=build/sdkconfig reconfigure
 idf.py -B build -DSDKCONFIG=build/sdkconfig build
@@ -133,7 +135,7 @@ while (true) {
 5. **WeatherDisplay** (`main/weather_display.h/.cc`) — LVGL UI. Single main screen (two-column layout): right column = outdoor AcuRite temp/humidity; left column = date, time, indoor BME680 temp, humidity, pressure, gas resistance; status bar at bottom. Public API: `render(const WeatherState &)`, `showStatus(const char *)`, `showRadioError(const char *)`. Timezone is hardcoded to `PST8PDT` in `WeatherDisplay::init()`.
 6. **WeatherState** (`main/weather_state.h`) — Plain struct holding all sensor readings. `ntp_synced` bool; `outdoor_*` fields (`outdoor_captured_us` is monotonic `esp_timer_get_time()` at capture, not wall clock); `indoor_*` fields. Each sensor section has a `*_valid` flag. Shared across tasks under `s_state_mutex`.
 
-### IDF 6.0 component notes
+### IDF 6.x component notes
 
 In IDF 6.0 vs 5.x, two components were absorbed into larger ones:
 - `esp_lcd_mipi_dsi` → now part of `esp_lcd` (DSI sources compiled in for P4 target)
