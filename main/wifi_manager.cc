@@ -20,6 +20,12 @@ static const char * TAG = "WifiMgr";
 #define WIFI_BACKOFF_MAX_SEC 30
 #define WIFI_WATCHDOG_PERIOD_SEC 60
 #define HOSTED_HEARTBEAT_PERIOD_SEC 30
+// 5 missed heartbeats = the C6 (or the SDIO link) is dead. Observed failure
+// mode: an SDIO bus error ("PKT_LEN reg all-ones") after which esp_hosted
+// drops every read forever without raising TRANSPORT_FAILURE — heartbeat
+// starvation is the only host-visible symptom.
+#define C6_HEARTBEAT_TIMEOUT_SEC (5 * HOSTED_HEARTBEAT_PERIOD_SEC)
+#define C6_RECOVERY_CHECK_PERIOD_SEC 15
 
 static EventGroupHandle_t s_wifi_events;
 static WifiStatusCb s_status_cb;
@@ -29,6 +35,7 @@ static esp_timer_handle_t s_reconnect_timer;
 static esp_timer_handle_t s_watchdog_timer;
 static volatile uint32_t s_heartbeat_count;
 static volatile int64_t s_heartbeat_last_us;
+static volatile bool s_recovering;
 
 // NOTE: mdns is initialised once and never freed. It re-enables its own
 // multicast PCB on IP_EVENT_STA_GOT_IP from its own task; freeing/re-initing it
@@ -65,7 +72,7 @@ static void reconnect_timer_cb(void *) {
 // Safety net for any reconnect dead-end the event chain doesn't cover: if we
 // are disconnected and no retry is pending, force a fresh connect cycle.
 static void watchdog_timer_cb(void *) {
-    if (s_connected || esp_timer_is_active(s_reconnect_timer)) {
+    if (s_connected || s_recovering || esp_timer_is_active(s_reconnect_timer)) {
         return;
     }
     eprintf(TAG, "Watchdog: reconnect chain dead, kicking");
@@ -79,9 +86,10 @@ static void watchdog_timer_cb(void *) {
     }
 }
 
-// esp_hosted posts these on the default loop. A real SDIO transport failure is
+// esp_hosted posts these on the default loop. A hard SDIO transport failure is
 // followed by esp_hosted itself rebooting the host
-// (CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE), so these are log-only.
+// (CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE), so these are log-only;
+// silent failures (heartbeat starvation) are handled by c6_recovery_task.
 static void on_hosted_event(int32_t id, void * data) {
     switch (id) {
         case ESP_HOSTED_EVENT_CP_HEARTBEAT:
@@ -163,6 +171,106 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
     }
 }
 
+// Full STA bring-up: everything that must be redone after the C6 is reset.
+// Tolerates failure (logs and returns) so the recovery task can retry.
+static esp_err_t wifi_start_sta() {
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_err_t err = esp_wifi_init(&init_cfg);
+    if (err != ESP_OK) {
+        eprintf(TAG, "esp_wifi_init failed (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    wifi_config_t wcfg = {};
+    snprintf((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), "%s", CONFIG_WIFI_SSID);
+    snprintf((char *)wcfg.sta.password, sizeof(wcfg.sta.password), "%s", CONFIG_WIFI_PASSWORD);
+
+    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_start();
+    }
+    if (err != ESP_OK) {
+        eprintf(TAG, "WiFi STA start failed (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    // Minimum modem power save: wake every DTIM beacon, which is when the AP
+    // sends buffered multicast — MAX_MODEM sleeps through those and drops the
+    // mDNS responses .local resolution depends on.
+    err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    if (err != ESP_OK) {
+        eprintf(TAG, "esp_wifi_set_ps failed (%s)", esp_err_to_name(err));
+    }
+
+    // Periodic C6 heartbeat: proves the SDIO link and co-processor are alive
+    // independently of WiFi traffic (reported by the net_health probe, and
+    // watched by c6_recovery_task).
+    err = esp_hosted_configure_heartbeat(true, HOSTED_HEARTBEAT_PERIOD_SEC);
+    if (err != ESP_OK) {
+        eprintf(TAG, "esp_hosted_configure_heartbeat failed (%s)", esp_err_to_name(err));
+    }
+    return ESP_OK;
+}
+
+// Watches the C6 heartbeat and, when it goes stale, hard-resets the C6 (via
+// its reset GPIO, done inside esp_hosted_connect_to_slave because
+// SLAVE_RESET_ON_EVERY_HOST_BOOTUP is set) and reinitializes the transport
+// and WiFi from scratch. This covers the SDIO wedge where esp_hosted drops
+// all RX forever without raising any TRANSPORT_ event, and also a C6 that
+// silently rebooted on its own (its heartbeat config is lost on reboot).
+static void c6_recovery_task(void *) {
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(C6_RECOVERY_CHECK_PERIOD_SEC * 1000));
+        if (s_heartbeat_last_us == 0) {
+            continue;
+        }
+        int64_t age_us = esp_timer_get_time() - s_heartbeat_last_us;
+        if (age_us < (int64_t)C6_HEARTBEAT_TIMEOUT_SEC * 1'000'000) {
+            continue;
+        }
+
+        eprintf(TAG, "C6 heartbeat stale (%lld s): resetting C6, reinitializing transport",
+            (long long)(age_us / 1'000'000));
+        s_recovering = true;
+        s_connected = false;
+        xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
+        esp_timer_stop(s_reconnect_timer);
+
+        // RPCs into a (likely dead) C6: expected to fail, attempted anyway so
+        // host-side WiFi state is torn down cleanly if the link is half-alive.
+        esp_err_t err = esp_wifi_stop();
+        if (err != ESP_OK) {
+            lprintf(TAG, "recovery: esp_wifi_stop: %s", esp_err_to_name(err));
+        }
+        err = esp_wifi_deinit();
+        if (err != ESP_OK) {
+            lprintf(TAG, "recovery: esp_wifi_deinit: %s", esp_err_to_name(err));
+        }
+
+        esp_hosted_deinit();
+        esp_hosted_init();
+        int rc = esp_hosted_connect_to_slave();
+        if (rc != ESP_OK) {
+            eprintf(TAG, "recovery: esp_hosted_connect_to_slave failed (%d)", rc);
+        }
+
+        err = wifi_start_sta();
+        if (err != ESP_OK) {
+            eprintf(TAG, "recovery: WiFi bring-up failed (%s), will retry", esp_err_to_name(err));
+        }
+
+        // Restart the staleness window: if the C6 is still dead, this fires
+        // again in C6_HEARTBEAT_TIMEOUT_SEC.
+        s_heartbeat_last_us = esp_timer_get_time();
+        s_backoff_sec = 1;
+        s_recovering = false;
+        lprintf(TAG, "recovery: C6 reinit complete");
+    }
+}
+
 void wifiManagerInit(WifiStatusCb cb) {
     s_status_cb = cb;
 
@@ -198,9 +306,6 @@ void wifiManagerInit(WifiStatusCb cb) {
     ESP_ERROR_CHECK(esp_timer_start_periodic(
         s_watchdog_timer, (uint64_t)WIFI_WATCHDOG_PERIOD_SEC * 1'000'000));
 
-    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
-
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
@@ -208,24 +313,9 @@ void wifiManagerInit(WifiStatusCb cb) {
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL));
 
-    wifi_config_t wcfg = {};
-    snprintf((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), "%s", CONFIG_WIFI_SSID);
-    snprintf((char *)wcfg.sta.password, sizeof(wcfg.sta.password), "%s", CONFIG_WIFI_PASSWORD);
+    ESP_ERROR_CHECK(wifi_start_sta());
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    // Minimum modem power save: wake every DTIM beacon, which is when the AP
-    // sends buffered multicast — MAX_MODEM sleeps through those and drops the
-    // mDNS responses .local resolution depends on.
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
-
-    // Periodic C6 heartbeat: proves the SDIO link and co-processor are alive
-    // independently of WiFi traffic (reported by the net_health probe).
-    esp_err_t hb_err = esp_hosted_configure_heartbeat(true, HOSTED_HEARTBEAT_PERIOD_SEC);
-    if (hb_err != ESP_OK) {
-        eprintf(TAG, "esp_hosted_configure_heartbeat failed (%s)", esp_err_to_name(hb_err));
-    }
+    xTaskCreate(c6_recovery_task, "C6Recover", 6 * 1024, nullptr, 3, nullptr);
 
     lprintf(TAG, "Connecting to \"%s\"...", CONFIG_WIFI_SSID);
 
