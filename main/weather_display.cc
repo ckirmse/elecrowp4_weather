@@ -410,6 +410,7 @@ void WeatherDisplay::showLogView() {
         return;
     }
     m_log_active = true;
+    m_log_scroll_request = LogScroll::Bottom;
     lv_scr_load(m_log_screen);
 }
 
@@ -419,6 +420,13 @@ void WeatherDisplay::showMainView() {
     }
     m_log_active = false;
     lv_scr_load(m_screen);
+}
+
+bool WeatherDisplay::logViewWantsRefresh() const {
+    if (m_log_scroll_request != LogScroll::None) {
+        return true;
+    }
+    return m_log_back_offset == 0 && lv_obj_get_scroll_bottom(m_log_container) < 40;
 }
 
 void WeatherDisplay::setLogText(const char * text) {

@@ -24,6 +24,9 @@ public:
     void showMainView();
     bool logViewActive() const { return m_log_active; }
     void setLogText(const char * text);
+    // False while the user is reading history (scrolled up or paged back):
+    // new text would shift the lines under them.
+    bool logViewWantsRefresh() const;
     // Paging through log history: bytes before the newest data at which the
     // displayed window ends (0 = live tail). The UI loop clamps it to what the
     // ring actually holds.

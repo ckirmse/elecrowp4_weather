@@ -436,14 +436,16 @@ static void run_task(void * arg) {
             weather_display.render(snapshot);
         }
 
-        // Refresh the log view once per second while it's visible, or at once
-        // when the user pages through history.
+        // Refresh the log view once per second while it's following the newest
+        // line, or at once when the user pages through history. While the user
+        // is scrolled back the text is frozen so it doesn't move under them.
         if (log_text != nullptr && weather_display.logViewActive()) {
             size_t stored = logRingStoredBytes();
             size_t max_offset = stored > LOG_TEXT_CAP - 1 ? stored - (LOG_TEXT_CAP - 1) : 0;
             weather_display.clampLogBackOffset(max_offset);
             size_t offset = weather_display.logViewBackOffset();
-            if (offset != last_log_offset || now - last_log_refresh_us >= 1'000'000LL) {
+            bool due = now - last_log_refresh_us >= 1'000'000LL;
+            if (offset != last_log_offset || (due && weather_display.logViewWantsRefresh())) {
                 last_log_refresh_us = now;
                 last_log_offset = offset;
                 logRingSnapshotAt(log_text, LOG_TEXT_CAP, offset);
