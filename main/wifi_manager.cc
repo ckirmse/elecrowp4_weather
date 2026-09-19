@@ -19,6 +19,8 @@ static const char * TAG = "WifiMgr";
 #define CONNECTED_BIT BIT0
 #define WIFI_BACKOFF_MAX_SEC 30
 #define WIFI_WATCHDOG_PERIOD_SEC 60
+// How long a fresh association may sit without an IP before it is torn down.
+#define WIFI_DHCP_GRACE_SEC 45
 #define HOSTED_HEARTBEAT_PERIOD_SEC 30
 // 5 missed heartbeats = the C6 (or the SDIO link) is dead. Observed failure
 // mode: an SDIO bus error ("PKT_LEN reg all-ones") after which esp_hosted
@@ -30,6 +32,8 @@ static const char * TAG = "WifiMgr";
 static EventGroupHandle_t s_wifi_events;
 static WifiStatusCb s_status_cb;
 static volatile bool s_connected;
+// esp_timer_get_time() at WIFI_EVENT_STA_CONNECTED; 0 = not associated.
+static volatile int64_t s_associated_us;
 static int s_backoff_sec = 1;
 static esp_timer_handle_t s_reconnect_timer;
 static esp_timer_handle_t s_watchdog_timer;
@@ -57,6 +61,11 @@ static void arm_reconnect_timer() {
 }
 
 static void reconnect_timer_cb(void *) {
+    // A watchdog kick can associate while a backoff retry is still pending;
+    // connecting again would disturb the DHCP exchange in progress.
+    if (s_associated_us != 0) {
+        return;
+    }
     lprintf(TAG, "Reconnecting...");
     // esp_wifi_connect() is an RPC to the C6 companion; if it fails outright
     // no DISCONNECTED event will ever fire, so rearm the timer ourselves or
@@ -75,12 +84,25 @@ static void watchdog_timer_cb(void *) {
     if (s_connected || s_recovering || esp_timer_is_active(s_reconnect_timer)) {
         return;
     }
-    eprintf(TAG, "Watchdog: reconnect chain dead, kicking");
-    esp_err_t err = esp_wifi_disconnect();
-    if (err != ESP_OK) {
-        eprintf(TAG, "Watchdog: esp_wifi_disconnect failed (%s)", esp_err_to_name(err));
+    // Associated and waiting for DHCP is not a dead chain: disconnecting here
+    // killed fresh associations mid-DHCP (seen as "Disconnected (reason 8)").
+    int64_t associated_us = s_associated_us;
+    if (associated_us != 0) {
+        int64_t age_us = esp_timer_get_time() - associated_us;
+        if (age_us < (int64_t)WIFI_DHCP_GRACE_SEC * 1'000'000) {
+            return;
+        }
+        eprintf(TAG, "Watchdog: associated %lld s with no IP, disconnecting",
+            (long long)(age_us / 1'000'000));
+        // The resulting DISCONNECTED event drives the normal reconnect path.
+        esp_err_t err = esp_wifi_disconnect();
+        if (err != ESP_OK) {
+            eprintf(TAG, "Watchdog: esp_wifi_disconnect failed (%s)", esp_err_to_name(err));
+        }
+        return;
     }
-    err = esp_wifi_connect();
+    eprintf(TAG, "Watchdog: reconnect chain dead, kicking");
+    esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
         eprintf(TAG, "Watchdog: esp_wifi_connect failed (%s)", esp_err_to_name(err));
     }
@@ -133,12 +155,16 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t * e = (wifi_event_sta_disconnected_t *)data;
         s_connected = false;
+        s_associated_us = 0;
         xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
         lprintf(TAG, "Disconnected (reason %d), retrying in %d s", e->reason, s_backoff_sec);
         if (s_status_cb) {
             s_status_cb("WiFi disconnected, retrying...");
         }
         arm_reconnect_timer();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        lprintf(TAG, "Associated, waiting for IP");
+        s_associated_us = esp_timer_get_time();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t * e = (ip_event_got_ip_t *)data;
         lprintf(TAG, "Got IP: " IPSTR, IP2STR(&e->ip_info.ip));
@@ -154,13 +180,10 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         lprintf(TAG, "Lost IP");
         s_connected = false;
         xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
-        // Still associated but no IP: no DISCONNECTED event will follow, so
-        // force one to drive the normal reconnect path. If this fails the
-        // watchdog will pick it up.
-        esp_err_t err = esp_wifi_disconnect();
-        if (err != ESP_OK) {
-            eprintf(TAG, "esp_wifi_disconnect failed (%s)", esp_err_to_name(err));
-        }
+        // esp_netif's IP-lost timer runs from the ORIGINAL link loss, so this
+        // can land right after a fresh association whose DHCP is in progress.
+        // Do not disconnect here; the watchdog tears down an association that
+        // stays without an IP past WIFI_DHCP_GRACE_SEC.
     } else if (base == ESP_HOSTED_EVENT) {
         on_hosted_event(id, data);
     } else if (base == WIFI_EVENT || base == IP_EVENT) {
@@ -236,6 +259,7 @@ static void c6_recovery_task(void *) {
             (long long)(age_us / 1'000'000));
         s_recovering = true;
         s_connected = false;
+        s_associated_us = 0;
         xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
         esp_timer_stop(s_reconnect_timer);
 
