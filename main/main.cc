@@ -390,6 +390,7 @@ static void run_task(void * arg) {
     int64_t last_tick_us = esp_timer_get_time();
     int64_t last_log_refresh_us = 0;
     size_t last_log_offset = 0;
+    bool last_log_filtered = false;
 
     while (true) {
         uint32_t notif_val = 0;
@@ -445,10 +446,20 @@ static void run_task(void * arg) {
             weather_display.clampLogBackOffset(max_offset);
             size_t offset = weather_display.logViewBackOffset();
             bool due = now - last_log_refresh_us >= 1'000'000LL;
-            if (offset != last_log_offset || (due && weather_display.logViewWantsRefresh())) {
+            bool filtered = weather_display.logViewFiltered();
+            if (offset != last_log_offset || filtered != last_log_filtered ||
+                (due && weather_display.logViewWantsRefresh())) {
                 last_log_refresh_us = now;
                 last_log_offset = offset;
-                logRingSnapshotAt(log_text, LOG_TEXT_CAP, offset);
+                last_log_filtered = filtered;
+                if (filtered) {
+                    size_t raw_span = 0;
+                    logRingSnapshotFilteredAt(log_text, LOG_TEXT_CAP, offset, &raw_span);
+                    // Overlap consecutive pages by a quarter, like the unfiltered view.
+                    weather_display.setLogPageStep(raw_span - raw_span / 4);
+                } else {
+                    logRingSnapshotAt(log_text, LOG_TEXT_CAP, offset);
+                }
                 weather_display.setLogText(log_text);
             }
         }

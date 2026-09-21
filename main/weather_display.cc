@@ -393,13 +393,28 @@ void WeatherDisplay::init(Display & display) {
         }, LV_EVENT_CLICKED, this);
     }
 
+    lv_obj_t * filter_btn = lv_button_create(m_log_screen);
+    lv_obj_set_size(filter_btn, 96, 48);
+    lv_obj_align(filter_btn, LV_ALIGN_TOP_RIGHT, -8 - 64 - 8 - 96 - 8 - 96 - 8, 8);
+    lv_obj_set_style_bg_color(filter_btn, COLOR_ACCENT, 0);
+    m_log_filter_label = lv_label_create(filter_btn);
+    lv_label_set_text(m_log_filter_label, "filter");
+    lv_obj_add_style(m_log_filter_label, &m_style_medium, 0);
+    lv_obj_center(m_log_filter_label);
+    lv_obj_add_event_cb(filter_btn, [](lv_event_t * e) {
+        WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+        self->m_log_filtered = !self->m_log_filtered;
+        lv_label_set_text(self->m_log_filter_label, self->m_log_filtered ? "all" : "filter");
+        self->m_log_scroll_request = LogScroll::Bottom;
+    }, LV_EVENT_CLICKED, this);
+
     m_log_page_label = lv_label_create(m_log_screen);
     lv_label_set_text(m_log_page_label, "");
     lv_obj_add_style(m_log_page_label, &m_style_medium, 0);
     lv_obj_set_style_text_color(m_log_page_label, COLOR_ACCENT, 0);
     lv_obj_set_style_bg_opa(m_log_page_label, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(m_log_page_label, 4, 0);
-    lv_obj_align(m_log_page_label, LV_ALIGN_TOP_RIGHT, -8 - 64 - 8 - 96 - 8 - 96 - 12, 16);
+    lv_obj_align(m_log_page_label, LV_ALIGN_TOP_RIGHT, -8 - 64 - 8 - 96 - 8 - 96 - 8 - 96 - 12, 16);
 
     lv_scr_load(m_screen);
     lprintf(TAG, "Weather UI ready");
@@ -447,12 +462,15 @@ void WeatherDisplay::setLogText(const char * text) {
 static constexpr size_t LOG_PAGE_STEP_BYTES = 24 * 1024;
 
 void WeatherDisplay::pageLog(bool older) {
+    size_t step = LOG_PAGE_STEP_BYTES;
+    if (m_log_filtered && m_log_page_step_bytes > step) {
+        step = m_log_page_step_bytes;
+    }
     if (older) {
-        m_log_back_offset += LOG_PAGE_STEP_BYTES;
+        m_log_back_offset += step;
         m_log_scroll_request = LogScroll::Bottom;
     } else {
-        m_log_back_offset = m_log_back_offset > LOG_PAGE_STEP_BYTES
-            ? m_log_back_offset - LOG_PAGE_STEP_BYTES : 0;
+        m_log_back_offset = m_log_back_offset > step ? m_log_back_offset - step : 0;
         m_log_scroll_request = LogScroll::Top;
     }
     updateLogPageLabel();

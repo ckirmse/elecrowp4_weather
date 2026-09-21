@@ -17,5 +17,11 @@ size_t logRingSnapshot(char * dst, size_t cap);
 // window starts at a line boundary unless it begins at the oldest data.
 size_t logRingSnapshotAt(char * dst, size_t cap, size_t back_offset);
 
+// Like logRingSnapshotAt, but skips the periodic sensor-reading lines so one
+// window spans far more time. Fills dst with the newest kept lines that fit;
+// *raw_span_bytes gets the number of ring bytes the window covers, which is
+// the natural paging step.
+size_t logRingSnapshotFilteredAt(char * dst, size_t cap, size_t back_offset, size_t * raw_span_bytes);
+
 // Total bytes currently held in the ring.
 size_t logRingStoredBytes();

@@ -31,6 +31,10 @@ public:
     // displayed window ends (0 = live tail). The UI loop clamps it to what the
     // ring actually holds.
     size_t logViewBackOffset() const { return m_log_back_offset; }
+    // Filtered view hides the periodic sensor lines; its paging step is the
+    // ring span the last filtered window covered.
+    bool logViewFiltered() const { return m_log_filtered; }
+    void setLogPageStep(size_t step_bytes) { m_log_page_step_bytes = step_bytes; }
     void clampLogBackOffset(size_t max_offset);
 
 private:
@@ -43,6 +47,9 @@ private:
     lv_obj_t * m_log_page_label = nullptr;
     bool m_log_active = false;
     size_t m_log_back_offset = 0;
+    bool m_log_filtered = false;
+    size_t m_log_page_step_bytes = 0;
+    lv_obj_t * m_log_filter_label = nullptr;
     enum class LogScroll { None, Top, Bottom };
     LogScroll m_log_scroll_request = LogScroll::None;
 

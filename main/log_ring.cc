@@ -119,6 +119,68 @@ size_t logRingSnapshotAt(char * dst, size_t cap, size_t back_offset) {
     return out;
 }
 
+static bool is_sensor_line(const char * line) {
+    return strstr(line, "Main: BME680 |") != nullptr || strstr(line, "Main: AcuRite |") != nullptr;
+}
+
+size_t logRingSnapshotFilteredAt(char * dst, size_t cap, size_t back_offset, size_t * raw_span_bytes) {
+    *raw_span_bytes = 0;
+    if (s_buf == nullptr || cap == 0) {
+        if (cap > 0) {
+            dst[0] = '\0';
+        }
+        return 0;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    size_t stored = s_wrapped ? LOG_RING_SIZE_BYTES : s_head;
+    if (back_offset > stored) {
+        back_offset = stored;
+    }
+    size_t avail = stored - back_offset;
+    size_t end = (s_head + LOG_RING_SIZE_BYTES - back_offset) % LOG_RING_SIZE_BYTES;
+
+    // Walk backwards from the window end one line at a time, packing kept
+    // lines into the tail of dst. Positions are distances back from `end`;
+    // a line owns its trailing newline.
+    size_t w = cap - 1;
+    size_t line_end = 0;
+    bool full = false;
+    for (size_t d = 1; d <= avail + 1 && !full; d++) {
+        bool at_oldest = d == avail + 1;
+        if (!at_oldest && s_buf[(end + LOG_RING_SIZE_BYTES - d) % LOG_RING_SIZE_BYTES] != '\n') {
+            continue;
+        }
+        size_t len = d - 1 - line_end;
+        if (len > 0) {
+            char head[160];
+            size_t head_len = len < sizeof(head) - 1 ? len : sizeof(head) - 1;
+            size_t line_start = (end + LOG_RING_SIZE_BYTES - (d - 1)) % LOG_RING_SIZE_BYTES;
+            for (size_t i = 0; i < head_len; i++) {
+                head[i] = s_buf[(line_start + i) % LOG_RING_SIZE_BYTES];
+            }
+            head[head_len] = '\0';
+            if (!is_sensor_line(head)) {
+                if (len > w) {
+                    full = true;
+                    break;
+                }
+                w -= len;
+                for (size_t i = 0; i < len; i++) {
+                    dst[w + i] = s_buf[(line_start + i) % LOG_RING_SIZE_BYTES];
+                }
+            }
+        }
+        line_end = d - 1;
+    }
+    xSemaphoreGive(s_mutex);
+
+    *raw_span_bytes = line_end;
+    size_t out = cap - 1 - w;
+    memmove(dst, dst + w, out);
+    dst[out] = '\0';
+    return out;
+}
+
 size_t logRingSnapshot(char * dst, size_t cap) {
     return logRingSnapshotAt(dst, cap, 0);
 }
