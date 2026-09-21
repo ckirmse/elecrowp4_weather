@@ -101,6 +101,24 @@ static void watchdog_timer_cb(void *) {
         }
         return;
     }
+    // esp_hosted forwards STA_CONNECTED only while its private netif_started /
+    // netif_connected flags agree with reality; after a C6 reset they may not,
+    // and then the C6 associates ("Station mode: Connected") but the event is
+    // swallowed, the netif is never brought up and DHCP never runs. A stop/start
+    // cycle makes the C6 emit STA_STOP + STA_START, which resyncs those flags.
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        eprintf(TAG, "Watchdog: C6 associated but STA_CONNECTED never delivered, restarting WiFi");
+        esp_err_t err = esp_wifi_stop();
+        if (err != ESP_OK) {
+            eprintf(TAG, "Watchdog: esp_wifi_stop failed (%s)", esp_err_to_name(err));
+        }
+        err = esp_wifi_start();
+        if (err != ESP_OK) {
+            eprintf(TAG, "Watchdog: esp_wifi_start failed (%s)", esp_err_to_name(err));
+        }
+        return;
+    }
     eprintf(TAG, "Watchdog: reconnect chain dead, kicking");
     esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
@@ -161,7 +179,10 @@ static void on_event(void * arg, esp_event_base_t base, int32_t id, void * data)
         if (s_status_cb) {
             s_status_cb("WiFi disconnected, retrying...");
         }
-        arm_reconnect_timer();
+        // During C6 recovery the bring-up reconnects by itself.
+        if (!s_recovering) {
+            arm_reconnect_timer();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
         lprintf(TAG, "Associated, waiting for IP");
         s_associated_us = esp_timer_get_time();
@@ -268,6 +289,17 @@ static void c6_recovery_task(void *) {
         esp_err_t err = esp_wifi_stop();
         if (err != ESP_OK) {
             lprintf(TAG, "recovery: esp_wifi_stop: %s", esp_err_to_name(err));
+            // A dead C6 never sends STA_DISCONNECTED / STA_STOP, so the station
+            // netif stays up — and esp_hosted swallows the post-reset STA_START
+            // (and then every STA_CONNECTED) while it is. Deliver both ourselves;
+            // the disconnect is what makes mdns drop and later rejoin its
+            // multicast socket across the netif restart.
+            wifi_event_sta_disconnected_t disc;
+            memset(&disc, 0, sizeof(disc));
+            disc.reason = WIFI_REASON_UNSPECIFIED;
+            ESP_ERROR_CHECK(esp_event_post(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                &disc, sizeof(disc), portMAX_DELAY));
+            ESP_ERROR_CHECK(esp_event_post(WIFI_EVENT, WIFI_EVENT_STA_STOP, NULL, 0, portMAX_DELAY));
         }
         err = esp_wifi_deinit();
         if (err != ESP_OK) {
