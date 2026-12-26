@@ -8,7 +8,7 @@ This is an ESP32-P4 weather station that displays outdoor conditions (temperatur
 
 ## Build Commands
 
-ESP-IDF v6.1 is installed with the ESP-IDF Installation Manager (eim, https://docs.espressif.com/projects/idf-im-ui/) under `~/.espressif/`. `tools/idf_env.sh` activates it (and pins the version tag); never source `~/esp/esp-idf/export.sh`.
+ESP-IDF v6.1.1 is installed with the ESP-IDF Installation Manager (eim, https://docs.espressif.com/projects/idf-im-ui/) under `~/.espressif/`. `tools/idf_env.sh` activates it (and pins the version tag); never source `~/esp/esp-idf/export.sh`.
 
 ```bash
 . tools/idf_env.sh

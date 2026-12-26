@@ -3,7 +3,7 @@
 # The eim activation script refuses to be sourced from another script
 # (its is_sourced() check keys on $0), so use its -e env-dump mode instead.
 
-IDF_VERSION_TAG=v6.1
+IDF_VERSION_TAG=v6.1.1
 IDF_ACTIVATE="$HOME/.espressif/tools/activate_idf_${IDF_VERSION_TAG}.sh"
 
 if [ ! -f "$IDF_ACTIVATE" ]; then
