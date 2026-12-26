@@ -131,6 +131,7 @@ static lv_obj_t * make_flex_row(lv_obj_t * panel, lv_flex_align_t cross_align) {
 
 void WeatherDisplay::init(Display & display) {
     lprintf(TAG, "Building LVGL weather UI");
+    m_display = &display;
 
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
     tzset();
@@ -408,6 +409,30 @@ void WeatherDisplay::init(Display & display) {
         self->m_log_scroll_request = LogScroll::Bottom;
     }, LV_EVENT_CLICKED, this);
 
+    lv_obj_t * off_btn = lv_button_create(m_log_screen);
+    lv_obj_set_size(off_btn, 96, 48);
+    lv_obj_align(off_btn, LV_ALIGN_TOP_LEFT, 8, 8);
+    lv_obj_set_style_bg_color(off_btn, COLOR_ACCENT, 0);
+    lv_obj_t * off_label = lv_label_create(off_btn);
+    lv_label_set_text(off_label, "off");
+    lv_obj_add_style(off_label, &m_style_medium, 0);
+    lv_obj_center(off_label);
+    lv_obj_add_event_cb(off_btn, [](lv_event_t * e) {
+        WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+        self->displayOff();
+    }, LV_EVENT_CLICKED, this);
+
+    // ── Display-off screen ──────────────────────────────────────────────────────
+    // A separate empty screen, so the wake-up touch can't land on a button.
+    m_off_screen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(m_off_screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(m_off_screen, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(m_off_screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(m_off_screen, [](lv_event_t * e) {
+        WeatherDisplay * self = (WeatherDisplay *)lv_event_get_user_data(e);
+        self->displayOn();
+    }, LV_EVENT_PRESSED, this);
+
     m_log_page_label = lv_label_create(m_log_screen);
     lv_label_set_text(m_log_page_label, "");
     lv_obj_add_style(m_log_page_label, &m_style_medium, 0);
@@ -435,6 +460,20 @@ void WeatherDisplay::showMainView() {
     }
     m_log_active = false;
     lv_scr_load(m_screen);
+}
+
+void WeatherDisplay::displayOff() {
+    m_log_active = false;
+    lv_scr_load(m_off_screen);
+    m_display->setBacklight(false);
+}
+
+void WeatherDisplay::displayOn() {
+    // Swallow the rest of this touch so its release can't click the weather
+    // screen and reopen the log view.
+    lv_indev_wait_release(lv_indev_active());
+    lv_scr_load(m_screen);
+    m_display->setBacklight(true);
 }
 
 bool WeatherDisplay::logViewWantsRefresh() const {

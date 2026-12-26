@@ -56,6 +56,12 @@ private:
     void pageLog(bool older);
     void updateLogPageLabel();
 
+    // Display-off state: a black screen with the backlight cut; any touch wakes.
+    Display * m_display = nullptr;
+    lv_obj_t * m_off_screen = nullptr;
+    void displayOff();
+    void displayOn();
+
     // Right column: outdoor temperature and humidity
     lv_obj_t * m_outdoor_temp_int_label;
     lv_obj_t * m_outdoor_temp_unit_label;

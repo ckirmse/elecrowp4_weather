@@ -15,6 +15,7 @@ public:
     void init();
 
     // Backlight stays off through init; turn it on after the first frame is rendered.
+    // Off also cuts the backlight power-enable pin, for a fully dark screen.
     void setBacklight(bool on);
 
     // Called from the LVGL flush callback to push the rendered buffer to the DPI controller.

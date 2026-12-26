@@ -173,9 +173,17 @@ void Display::initBacklight() {
 }
 
 void Display::setBacklight(bool on) {
+    // The power-enable pin is dropped too, so "off" leaves the LED driver
+    // unpowered rather than idling at 0% duty.
+    if (on) {
+        gpio_set_level(LCD_BK_POWER_PIN, 1);
+    }
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0,
         on ? LCD_BK_PWM_DUTY_MAX : 0));
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
+    if (!on) {
+        gpio_set_level(LCD_BK_POWER_PIN, 0);
+    }
 }
 
 void Display::initLvgl() {
